@@ -1,5 +1,12 @@
 # @genome-spy/figwig
 
+## 0.4.0
+
+### Minor Changes
+
+- 92e743b: Add a GMOD-style `onProgress` callback for raw viewport queries, including
+  streaming progress within HTTP range reads.
+
 ## 0.3.0
 
 ### Minor Changes
