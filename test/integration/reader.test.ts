@@ -36,8 +36,22 @@ test.each(['zlib', 'tracks_zlib', 'appended', 'blocks'])(
         { chromosome, start: 60, end: 150 },
         { chromosome, start: 20, end: 20 },
       ]
+    const filehandle = new RemoteFile(`${server.url}/${file}`)
+    const read = filehandle.read.bind(filehandle)
+    let activeReads = 0
+    let peakReads = 0
+    // Measure the reader's concurrency while the server may still be closing files.
+    filehandle.read = async (...args) => {
+      activeReads++
+      peakReads = Math.max(peakReads, activeReads)
+      try {
+        return await read(...args)
+      } finally {
+        activeReads--
+      }
+    }
     const remote = new FigWig({
-      filehandle: new RemoteFile(`${server.url}/${file}`),
+      filehandle,
       maxConcurrentRequests: 2,
       coalesceGap: 0,
     })
@@ -52,7 +66,7 @@ test.each(['zlib', 'tracks_zlib', 'appended', 'blocks'])(
         (r) => r.range?.startsWith('bytes=') && r.status === 206,
       ),
     ).toBe(true)
-    expect(server.metrics.peakConcurrent).toBeLessThanOrEqual(2)
+    expect(peakReads).toBeLessThanOrEqual(2)
     if (name !== 'blocks')
       expect(server.metrics.bodyBytes).toBeLessThan(bytes.length)
     const requests = server.metrics.requests
