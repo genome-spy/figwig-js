@@ -1,5 +1,5 @@
 import { RemoteFile } from 'generic-filehandle2'
-import type { GenericFilehandle } from 'generic-filehandle2'
+import type { GenericFilehandle, ProgressCallback } from 'generic-filehandle2'
 import { SharedReadCache } from '@gmod/shared-read-cache'
 import type {
   BinOptions,
@@ -248,7 +248,8 @@ export class FigWig {
       Math.min(this.options.maxCoalescedBytes, this.options.maxReadBytes),
     )
     this.reads = new RangeReads(
-      (offset, size, signal) => this.read(offset, size, 'dataBytes', signal),
+      (offset, size, signal, onProgress) =>
+        this.read(offset, size, 'dataBytes', signal, onProgress),
       this.options.coalesceGap,
       Math.min(this.options.maxCoalescedBytes, this.options.maxReadBytes),
     )
@@ -273,6 +274,7 @@ export class FigWig {
     size: number,
     category: 'indexBytes' | 'dataBytes',
     signal?: AbortSignal,
+    onProgress?: ProgressCallback,
   ) {
     signal = this.signal(signal)
     const result = await readExact(
@@ -282,6 +284,7 @@ export class FigWig {
       size,
       this.options.maxReadBytes,
       signal,
+      onProgress,
     )
     aborted(signal)
     this.metrics.readRequests++
@@ -603,6 +606,13 @@ export class FigWig {
     const ordered = [...refs.values()].sort(
       (a, b) => a.offset - b.offset || a.group - b.group,
     )
+    const { signal, onProgress } = options
+    const total = onProgress
+      ? ordered.reduce((size, ref) => size + ref.size, 0)
+      : 0
+    let received = 0
+    let progressError: [unknown] | undefined
+    if (total) onProgress?.(0, total)
     // One bounded, query-local entry avoids repeatedly inflating identical
     // missing tiles during navigation. It never keeps a coalesced read buffer.
     const missing: { last?: MissingTile } = {}
@@ -638,8 +648,31 @@ export class FigWig {
       }
       const batch = ordered.slice(first, end)
       const chunks = await Promise.all(
-        batch.map((ref) => this.chunk(ref, state, missing, options.signal)),
+        batch.map((ref) => {
+          if (!onProgress) return this.chunk(ref, state, missing, signal)
+
+          let previous = 0
+          const update = (bytes: number) => {
+            if (signal?.aborted || progressError || bytes <= previous) return
+            received += bytes - previous
+            previous = bytes
+            try {
+              onProgress(received, total)
+            } catch (error) {
+              // A callback belongs to one query, even when the read is shared.
+              progressError = [error]
+            }
+          }
+          return this.chunk(ref, state, missing, signal, update).then(
+            (chunk) => {
+              // A cached result or non-streaming filehandle still satisfies the chunk.
+              update(ref.size)
+              return chunk
+            },
+          )
+        }),
       )
+      if (progressError) throw progressError[0]
       for (let i = 0; i < batch.length; i++) {
         aborted(options.signal)
         const ref = batch[i],
@@ -662,6 +695,7 @@ export class FigWig {
     state: MetadataState,
     missing: { last?: MissingTile },
     signal?: AbortSignal,
+    onProgress?: ProgressCallback,
   ) {
     signal = this.signal(signal)
     if (this.chunks.has(ref.key)) this.metrics.chunkCacheHits++
@@ -671,7 +705,7 @@ export class FigWig {
         ref.raw <= this.options.maxInflatedBytes,
         'chunk exceeds maxInflatedBytes',
       )
-      const bytes = await this.reads.get(ref, shared)
+      const bytes = await this.reads.get(ref, shared, onProgress)
       aborted(shared)
       this.metrics.chunksFetched++
       if (this.options.verify || (state.fixed.codec === 1 && ref.kind & 128))

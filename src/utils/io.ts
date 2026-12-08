@@ -1,4 +1,4 @@
-import type { GenericFilehandle } from 'generic-filehandle2'
+import type { GenericFilehandle, ProgressCallback } from 'generic-filehandle2'
 import { aborted, check } from './binary.js'
 
 /** One semaphore per reader bounds metadata, index, and chunk reads together. */
@@ -52,6 +52,7 @@ interface ReadRange {
 interface Job {
   ref: ReadRange
   signal: AbortSignal
+  onProgress?: ProgressCallback
   resolve: (value: Uint8Array) => void
   reject: (e: unknown) => void
 }
@@ -66,13 +67,18 @@ export class RangeReads {
       offset: number,
       size: number,
       signal: AbortSignal,
+      onProgress?: ProgressCallback,
     ) => Promise<Uint8Array>,
     private gap: number,
     private maxSize: number,
   ) {}
-  get(ref: ReadRange, signal: AbortSignal): Promise<Uint8Array> {
+  get(
+    ref: ReadRange,
+    signal: AbortSignal,
+    onProgress?: ProgressCallback,
+  ): Promise<Uint8Array> {
     return new Promise((resolve, reject) => {
-      this.jobs.push({ ref, signal, resolve, reject })
+      this.jobs.push({ ref, signal, onProgress, resolve, reject })
       if (!this.scheduled) {
         this.scheduled = true
         queueMicrotask(() => this.flush())
@@ -118,7 +124,26 @@ export class RangeReads {
       job.signal.addEventListener('abort', abort, { once: true })
     abort()
     try {
-      const data = await this.read(first, end - first, controller.signal)
+      const onProgress = jobs.some((job) => job.onProgress)
+        ? (received: number) => {
+            for (const job of jobs) {
+              if (job.onProgress && !job.signal.aborted) {
+                // Attribute only the part of the range belonging to each chunk.
+                const bytes = received - (job.ref.offset - first)
+                job.onProgress(
+                  Math.min(job.ref.size, Math.max(0, bytes)),
+                  job.ref.size,
+                )
+              }
+            }
+          }
+        : undefined
+      const data = await this.read(
+        first,
+        end - first,
+        controller.signal,
+        onProgress,
+      )
       for (const job of jobs) {
         if (job.signal.aborted) job.reject(job.signal.reason)
         else
@@ -143,6 +168,7 @@ export async function readExact(
   size: number,
   maxRead: number,
   signal?: AbortSignal,
+  onProgress?: ProgressCallback,
 ): Promise<Uint8Array> {
   check(
     Number.isSafeInteger(offset) &&
@@ -154,7 +180,7 @@ export async function readExact(
     'read exceeds bounds or maxReadBytes',
   )
   return queue.run(signal, async () => {
-    const data = await handle.read(size, offset, { signal })
+    const data = await handle.read(size, offset, { signal, onProgress })
     aborted(signal)
     check(
       data.length === size,

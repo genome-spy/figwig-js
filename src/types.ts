@@ -1,4 +1,4 @@
-import type { GenericFilehandle } from 'generic-filehandle2'
+import type { GenericFilehandle, ProgressCallback } from 'generic-filehandle2'
 
 export type DType =
   | 'uint8'
@@ -59,6 +59,8 @@ export type TrackSelection =
 export interface ReadOptions {
   signal?: AbortSignal
   tracks?: TrackSelection
+  /** Progress through the unique compressed data chunks selected for a raw query. */
+  onProgress?: ProgressCallback
 }
 export interface Region {
   chromosome: string

@@ -110,6 +110,12 @@ independent caller-owned output arrays, with no cached-array aliasing.
 `getBinsMulti()` and `getFeaturesMulti()` provide the same multi-region interface
 for bins and feature objects.
 
+Pass `onProgress(bytesDownloaded, totalBytes?)` alongside `signal` to report
+progress through the compressed chunks selected for a raw query. Overlapping
+regions share a single byte count per chunk, and cache hits count as immediately
+satisfied. Remote reads can report progress within one HTTP range. Index reads
+and summary queries have no percentage.
+
 ```ts
 const features = await fw.getFeatures('chr1', 100, 200, {
   tracks: ['atac'],

@@ -71,6 +71,58 @@ test.each(['zlib', 'tracks_zlib', 'appended', 'blocks'])(
   },
 )
 
+test('reports progress within a coalesced HTTP read and counts overlapping chunks once', async () => {
+  const paced = await startRangeServer({
+    root,
+    chunkSize: 8,
+    bandwidthBitsPerSecond: 128_000,
+  })
+  const reader = new FigWig({
+    url: `${paced.url}/zlib.fw`,
+    coalesceGap: 100_000,
+  })
+  try {
+    const region = { chromosome: 'chr1', start: 0, end: 100 }
+    const updates: { received: number; total?: number; fetched: number }[] = []
+    const [first, second] = await reader.getBinsMulti([region, region], {
+      binSize: 10,
+      tracks: ['signal'],
+      onProgress(received, total) {
+        updates.push({
+          received,
+          total,
+          fetched: reader.getDiagnostics().chunksFetched,
+        })
+      },
+    })
+    expect(first).toEqual(second)
+    const total = updates[0].total!
+    expect(total).toBeGreaterThan(0)
+    expect(updates[0].received).toBe(0)
+    expect(updates.at(-1)?.received).toBe(total)
+    expect(updates.every((update) => update.total === total)).toBe(true)
+    expect(
+      updates.some(
+        (update) =>
+          update.received > 0 &&
+          update.received < total &&
+          update.fetched === 0,
+      ),
+    ).toBe(true)
+
+    await reader.getBins(region.chromosome, region.start, region.end, {
+      binSize: 10,
+      tracks: ['signal'],
+      onProgress(_received, cachedTotal) {
+        expect(cachedTotal).toBe(total)
+      },
+    })
+  } finally {
+    await reader.close()
+    await paced.close()
+  }
+})
+
 test('overlapping concurrent queries share indexes and chunks even when a waiter aborts', async () => {
   await settled()
   server.resetMetrics()
