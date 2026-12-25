@@ -160,6 +160,18 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return true
 }
 
+// Merge half-open page or window ranges without enumerating every block.
+function mergedRanges(ranges: { start: number; end: number }[]) {
+  const merged: typeof ranges = []
+  for (const range of ranges.sort((a, b) => a.start - b.start)) {
+    const last = merged.at(-1)
+    if (last && range.start <= last.end)
+      last.end = Math.max(last.end, range.end)
+    else merged.push(range)
+  }
+  return merged
+}
+
 /** Immutable-file, read-only Figwig v1 random-access reader. */
 export class FigWig {
   readonly filehandle: GenericFilehandle
@@ -611,6 +623,65 @@ export class FigWig {
     )
     return this.completed(results, options.signal)
   }
+  private async rawRefs(
+    state: MetadataState,
+    regions: readonly Region[],
+    tracks: readonly Track[],
+    signal?: AbortSignal,
+    onMatch?: (ref: ChunkRef, regionIndex: number) => void,
+  ) {
+    const { header } = state,
+      chromosomes = regions.map((r) => this.region(header, r))
+    const groupIds = [...new Set(tracks.map((t) => t.group))]
+    const indexes = new Map(
+      await Promise.all(
+        groupIds.map(
+          async (id) => [id, await this.group(id, state, signal)] as const,
+        ),
+      ),
+    )
+    aborted(signal)
+    const refs = new Map<string, ChunkRef>()
+    for (const [id, index] of indexes) {
+      for (let regionIndex = 0; regionIndex < regions.length; regionIndex++) {
+        const r = regions[regionIndex],
+          ch = chromosomes[regionIndex]
+        if (r.start === r.end) continue
+        if (header.order === 'positions') {
+          const first = ch.tileOffset + Math.floor(r.start / header.tileSize),
+            last = ch.tileOffset + Math.ceil(r.end / header.tileSize)
+          for (
+            let k = lowerBound(index.tiles, first);
+            k < index.tiles.length && index.tiles[k] < last;
+            k++
+          ) {
+            const ref = index.chunks[k]
+            refs.set(ref.key, ref)
+            onMatch?.(ref, regionIndex)
+          }
+        } else {
+          let lo = 0,
+            hi = index.chunks.length
+          while (lo < hi) {
+            const mid = Math.floor((lo + hi) / 2),
+              b = index.chunks[mid]
+            if (b.chrom! < ch.id || (b.chrom === ch.id && b.last! < r.start))
+              lo = mid + 1
+            else hi = mid
+          }
+          for (let k = lo; k < index.chunks.length; k++) {
+            const ref = index.chunks[k]
+            if (ref.chrom !== ch.id || ref.first! >= r.end) break
+            refs.set(ref.key, ref)
+            onMatch?.(ref, regionIndex)
+          }
+        }
+      }
+      // Keep the map key used so invalid future group lookup cannot be hidden.
+      check(state.members[id].length > 0, 'empty selected group')
+    }
+    return { refs, chromosomes }
+  }
   /** Numeric, binned, and interval queries share the same index/range plan.
    * Consume a bounded window of chunks at a time in physical file order, so
    * aggregation order is deterministic and decode buffers cannot accumulate
@@ -629,58 +700,20 @@ export class FigWig {
   ): Promise<void> {
     aborted(options.signal)
     if (!tracks.length || !regions.some((r) => r.end > r.start)) return
-    const { header } = state,
-      chromosomes = regions.map((r) => this.region(header, r))
-    const groupIds = [...new Set(tracks.map((t) => t.group))]
-    const indexes = new Map(
-      await Promise.all(
-        groupIds.map(
-          async (id) =>
-            [id, await this.group(id, state, options.signal)] as const,
-        ),
-      ),
+    const { header } = state
+    const regionsByChunk = new Map<string, number[]>()
+    const { refs, chromosomes } = await this.rawRefs(
+      state,
+      regions,
+      tracks,
+      options.signal,
+      (ref, regionIndex) => {
+        const list = regionsByChunk.get(ref.key) ?? []
+        list.push(regionIndex)
+        regionsByChunk.set(ref.key, list)
+      },
     )
     aborted(options.signal)
-    const refs = new Map<string, ChunkRef>()
-    const plans: { ref: ChunkRef; regionIndex: number }[] = []
-    for (const [id, index] of indexes) {
-      for (let regionIndex = 0; regionIndex < regions.length; regionIndex++) {
-        const r = regions[regionIndex],
-          ch = chromosomes[regionIndex]
-        if (r.start === r.end) continue
-        if (header.order === 'positions') {
-          const first = ch.tileOffset + Math.floor(r.start / header.tileSize),
-            last = ch.tileOffset + Math.ceil(r.end / header.tileSize)
-          for (
-            let k = lowerBound(index.tiles, first);
-            k < index.tiles.length && index.tiles[k] < last;
-            k++
-          ) {
-            const ref = index.chunks[k]
-            refs.set(ref.key, ref)
-            plans.push({ ref, regionIndex })
-          }
-        } else {
-          let lo = 0,
-            hi = index.chunks.length
-          while (lo < hi) {
-            const mid = Math.floor((lo + hi) / 2),
-              b = index.chunks[mid]
-            if (b.chrom! < ch.id || (b.chrom === ch.id && b.last! < r.start))
-              lo = mid + 1
-            else hi = mid
-          }
-          for (let k = lo; k < index.chunks.length; k++) {
-            const ref = index.chunks[k]
-            if (ref.chrom !== ch.id || ref.first! >= r.end) break
-            refs.set(ref.key, ref)
-            plans.push({ ref, regionIndex })
-          }
-        }
-      }
-      // Keep the map key used so invalid future group lookup cannot be hidden.
-      check(state.members[id].length > 0, 'empty selected group')
-    }
     const selectedByGroup = new Map<
       number,
       { outputIndex: number; slot: number }[]
@@ -690,12 +723,6 @@ export class FigWig {
       selected.push({ outputIndex, slot: state.trackSlots[track.index] })
       selectedByGroup.set(track.group, selected)
     })
-    const regionsByChunk = new Map<string, number[]>()
-    for (const { ref, regionIndex } of plans) {
-      const list = regionsByChunk.get(ref.key) ?? []
-      list.push(regionIndex)
-      regionsByChunk.set(ref.key, list)
-    }
     const ordered = [...refs.values()].sort(
       (a, b) => a.offset - b.offset || a.group - b.group,
     )
@@ -1546,6 +1573,15 @@ export class FigWig {
       },
     ) as Promise<Summary>
   }
+  private wholeLevel(ref: RestartLevel, bins: number, tracks: number) {
+    const rawBytes = ref.n * (4 + (ref.factor === 1 ? 4 : 8) * tracks)
+    return (
+      !ref.windowBins ||
+      (bins * 2 >= ref.binCount &&
+        ref.size <= this.options.maxReadBytes &&
+        rawBytes <= this.options.maxInflatedBytes)
+    )
+  }
   private async restartBins(
     result: BinsResult,
     state: MetadataState,
@@ -1634,14 +1670,9 @@ export class FigWig {
                   }
                 }
               aborted(options.signal)
-              const rawBytes =
-                ref.n * (4 + (level ? 8 : 4) * state.members[group].length)
               if (
                 this.summaries.has(`${group}:${level}`) ||
-                !ref.windowBins ||
-                ((hi - lo) * 2 >= ref.binCount &&
-                  ref.size <= this.options.maxReadBytes &&
-                  rawBytes <= this.options.maxInflatedBytes)
+                this.wholeLevel(ref, hi - lo, state.members[group].length)
               ) {
                 const summary = await this.completeRestartSummary(
                   group,
@@ -1762,6 +1793,15 @@ export class FigWig {
       },
     )
   }
+  private viewDirectory(group: number, view: ViewIndex, signal: AbortSignal) {
+    const g = view.groups[group]
+    return this.viewEntry('dir:' + group, signal, async (shared) => {
+      const bytes = await this.viewReads!.get(g, shared)
+      this.metrics.summaryIndexBytes += bytes.length
+      const value = parseViewDirectory(bytes, g, this.options.maxInflatedBytes)
+      return { value, cacheBytes: value.byteLength + 64 }
+    })
+  }
   private async viewBins(
     state: MetadataState,
     view: ViewIndex,
@@ -1773,8 +1813,7 @@ export class FigWig {
     aggregation: 'mean' | 'sum',
   ) {
     const level = view.widths.indexOf(width),
-      span = width * pageBins,
-      limit = this.options.maxInflatedBytes
+      span = width * pageBins
     // A page may serve overlapping regions. Queue neighboring pages together.
     const pages = new Map<
       number,
@@ -1813,16 +1852,7 @@ export class FigWig {
       for (const [group, indices] of pending) {
         aborted(signal)
         const g = view.groups[group]
-        const offsets = await this.viewEntry(
-          'dir:' + group,
-          signal,
-          async (shared) => {
-            const bytes = await this.viewReads!.get(g, shared)
-            this.metrics.summaryIndexBytes += bytes.length
-            const value = parseViewDirectory(bytes, g, limit)
-            return { value, cacheBytes: value.byteLength + 64 }
-          },
-        )
+        const offsets = await this.viewDirectory(group, view, signal)
         const requests = [...pages].filter(
           ([id]) => offsets[id] !== offsets[id + 1],
         )
@@ -1876,10 +1906,9 @@ export class FigWig {
     }
   }
 
-  private async featureData(
+  private async featurePlan(
     regions: readonly Region[],
     options: FeatureOptions,
-    format: 'objects' | 'arrays' | 'multi',
   ) {
     const signal = this.signal(options.signal)
     const maxWidth = resolution(options),
@@ -1901,6 +1930,8 @@ export class FigWig {
       active && maxWidth >= 1024
         ? await this.viewIndex(state, signal)
         : undefined
+    let embeddedLevel = -1
+    let embedded: { group: number; descriptor: SummaryDescriptor }[] = []
     let width = view?.widths.filter((w) => w <= maxWidth).at(-1) ?? 1
     if (active && missing === 'zero' && maxWidth >= state.fixed.tile) {
       const groups = [...new Set(tracks.map((t) => t.group))]
@@ -1913,9 +1944,16 @@ export class FigWig {
           w > width &&
           w <= maxWidth &&
           catalogs.every((c) => c.levels[k]?.size)
-        )
+        ) {
           width = w
+          embeddedLevel = k
+        }
       }
+      if (embeddedLevel >= 0)
+        embedded = catalogs.map((c, i) => ({
+          group: groups[i],
+          descriptor: c.levels[embeddedLevel],
+        }))
     }
     aborted(signal)
     if (options.requireSummaries && width === 1 && active)
@@ -1925,6 +1963,27 @@ export class FigWig {
     const aligned = regions.map((r, i) =>
       alignedRegion(r, width, chromosomes[i].length),
     )
+    return {
+      state,
+      signal,
+      tracks,
+      aligned,
+      width,
+      view,
+      missing,
+      embeddedLevel,
+      embedded,
+    }
+  }
+
+  private async featureData(
+    regions: readonly Region[],
+    options: FeatureOptions,
+    format: 'objects' | 'arrays' | 'multi',
+  ) {
+    const { state, signal, tracks, aligned, width, view, missing } =
+      await this.featurePlan(regions, options)
+    aborted(signal)
     const potential = aligned.reduce(
       (n, r) => n + Math.ceil((r.end - r.start) / width) * tracks.length,
       0,
@@ -1971,6 +2030,140 @@ export class FigWig {
     return { results, width, potential, extrema }
   }
 
+  /** Stored payload bytes for a feature query, independent of cache state. */
+  async getRegionByteSize(
+    refName: string,
+    start: number,
+    end: number,
+    options: FeatureOptions = {},
+  ): Promise<number> {
+    return this.completed(
+      await this.getRegionByteSizeMulti([{ refName, start, end }], options),
+      options.signal,
+    )
+  }
+  async getRegionByteSizeMulti(
+    regions: readonly Region[],
+    options: FeatureOptions = {},
+  ): Promise<number> {
+    const {
+      state,
+      signal,
+      tracks,
+      aligned,
+      width,
+      view,
+      embeddedLevel,
+      embedded,
+    } = await this.featurePlan(regions, options)
+    aborted(signal)
+    const active = aligned.filter((r) => r.start < r.end)
+    if (!tracks.length || !active.length) return 0
+    let total = 0
+    if (width === 1) {
+      const { refs } = await this.rawRefs(state, active, tracks, signal)
+      for (const ref of refs.values()) total += ref.size
+    } else if (view?.widths.includes(width)) {
+      const level = view.widths.indexOf(width),
+        span = width * pageBins
+      const ranges = mergedRanges(
+        active.map((r) => {
+          const first = view.first[level][this.region(state.header, r).id]
+          return {
+            start: first + Math.floor(r.start / span),
+            end: first + Math.ceil(r.end / span),
+          }
+        }),
+      )
+      for (const group of new Set(tracks.map((t) => t.group))) {
+        const offsets = await this.viewDirectory(group, view, signal)
+        for (const { start, end } of ranges)
+          total += offsets[end] - offsets[start]
+      }
+    } else {
+      const root = await this.restartRoot(state, signal)
+      for (const { group, descriptor } of embedded) {
+        if (!root) {
+          total += descriptor.size
+          continue
+        }
+        const ref = (await this.restartGroup(group, state, root, signal))
+          .levels[embeddedLevel]
+        check(
+          ref &&
+            ref.size === descriptor.size &&
+            ref.offset === descriptor.offset &&
+            ref.n === descriptor.n &&
+            ref.checksum === descriptor.checksum,
+          'summary restart catalog disagrees with complete summary',
+        )
+        total += await this.restartBytes(
+          group,
+          embeddedLevel,
+          ref,
+          state,
+          root,
+          active,
+          width,
+          signal,
+        )
+      }
+    }
+    check(
+      Number.isSafeInteger(total),
+      'payload size exceeds safe integer range',
+    )
+    return this.completed(total, signal)
+  }
+
+  private async restartBytes(
+    group: number,
+    level: number,
+    ref: RestartLevel,
+    state: MetadataState,
+    root: RestartRoot,
+    regions: readonly Region[],
+    width: number,
+    signal: AbortSignal,
+  ) {
+    const ranges = []
+    for (const r of regions) {
+      const chr = this.region(state.header, r)
+      const offset = state.header.chromosomes
+        .slice(0, chr.id)
+        .reduce((sum, c) => sum + Math.ceil(c.tileCount / ref.factor), 0)
+      const lo = offset + r.start / width,
+        hi = offset + Math.ceil(r.end / width)
+      if (this.wholeLevel(ref, hi - lo, state.members[group].length))
+        return ref.size
+      ranges.push({
+        start: Math.floor(lo / ref.windowBins),
+        end: Math.ceil(hi / ref.windowBins),
+      })
+    }
+    let total = 0
+    for (const { start, end } of mergedRanges(ranges)) {
+      for (let i = start; i < end;) {
+        const id = Math.floor(i / restartPageEntries)
+        const page = await this.restartPage(
+          group,
+          level,
+          id,
+          ref,
+          state,
+          root,
+          signal,
+        )
+        aborted(signal)
+        const stop = Math.min(end, (id + 1) * restartPageEntries)
+        for (; i < stop; i++) {
+          const window = page.windows[i % restartPageEntries]
+          if (window.n) total += window.ids.size + window.sums.size
+        }
+      }
+    }
+    return total
+  }
   async getFeatures(
     refName: string,
     start: number,

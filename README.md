@@ -175,6 +175,18 @@ fixed-width queries, `aggregation` and `useSummaries` to `getBins()` or
 `getBinsMulti()` with `binSize`. Set `missing: 'propagate'` to retain the
 previous feature NaN policy.
 
+### Estimating feature query size
+
+Use `await fw.getRegionByteSize(refName, start, end, options)` or
+`await fw.getRegionByteSizeMulti(regions, options)` before fetching features.
+Both use the same track and resolution selection as `getFeatures()`. They
+read indexes as needed and count stored payload bytes once per shared chunk,
+view page or embedded summary block, even when cached. No feature output is
+allocated, so output limits still apply when you fetch the features.
+
+The estimate excludes headers, indexes and gaps between combined reads.
+Actual transfer size depends on caching and how reads are combined.
+
 ### Columnar features
 
 `getFeaturesAsArrays()` and `getFeaturesAsArraysMulti()` use the same options,
