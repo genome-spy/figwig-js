@@ -182,6 +182,9 @@ test('all query methods reject after close without accessing the filehandle', as
   await reader.close()
   const queries = [
     () => reader.getHeader(),
+    () => reader.getSequenceNames(),
+    () => reader.getSequenceSizes(),
+    () => reader.getSequenceSize('chr1'),
     () => reader.getTracks(),
     () => reader.selectTracks([]),
     () => reader.getValues('chr1', 0, 1),

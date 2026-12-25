@@ -176,6 +176,10 @@ export interface Diagnostics {
   cacheBytes: number
 }
 export interface FigWigOptions {
+  /** Local FigWig path in Node.js. */
+  path?: string
+  /** Optional local view-index path in Node.js. */
+  fwiPath?: string
   filehandle?: GenericFilehandle
   url?: string
   fwiUrl?: string

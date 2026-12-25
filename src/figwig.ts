@@ -14,7 +14,7 @@ import {
   viewHeadSize,
   type ViewIndex,
 } from './format/view-index.js'
-import { RemoteFile } from 'generic-filehandle2'
+import { LocalFile, RemoteFile } from 'generic-filehandle2'
 import type { GenericFilehandle, ProgressCallback } from 'generic-filehandle2'
 import { SharedReadCache } from '@gmod/shared-read-cache'
 import type {
@@ -176,7 +176,10 @@ function mergedRanges(ranges: { start: number; end: number }[]) {
 export class FigWig {
   readonly filehandle: GenericFilehandle
   private readonly options: Required<
-    Omit<FigWigOptions, 'filehandle' | 'url' | 'fwiUrl' | 'fwiFilehandle'>
+    Omit<
+      FigWigOptions,
+      'path' | 'fwiPath' | 'filehandle' | 'url' | 'fwiUrl' | 'fwiFilehandle'
+    >
   >
   private readonly queue: ReadQueue
   private readonly metadata: SharedReadCache<string, MetadataState>
@@ -196,16 +199,29 @@ export class FigWig {
   private metrics = diagnostic()
 
   constructor(options: FigWigOptions) {
-    if (Number(!!options.filehandle) + Number(!!options.url) !== 1)
-      throw new TypeError('Provide exactly one of filehandle or url')
-    this.filehandle = options.filehandle ?? new RemoteFile(options.url!)
-    if (options.fwiUrl !== undefined && options.fwiFilehandle !== undefined)
-      throw new TypeError('Provide only one of fwiUrl or fwiFilehandle')
+    const { path, url, filehandle, fwiPath, fwiUrl, fwiFilehandle } = options
+    for (const source of [path, url, fwiPath, fwiUrl]) {
+      if (
+        source !== undefined &&
+        (typeof source !== 'string' || !source.length)
+      )
+        throw new TypeError('Expected a nonempty path or URL')
+    }
+    if ([filehandle, path, url].filter(Boolean).length !== 1)
+      throw new TypeError('Provide exactly one of filehandle, path or url')
+    if ([fwiFilehandle, fwiPath, fwiUrl].filter(Boolean).length > 1)
+      throw new TypeError(
+        'Provide only one of fwiFilehandle, fwiPath or fwiUrl',
+      )
+    this.filehandle =
+      filehandle ?? (path ? new LocalFile(path) : new RemoteFile(url!))
     this.fwi =
-      options.fwiFilehandle ??
-      (options.fwiUrl !== undefined
-        ? new RemoteFile(options.fwiUrl)
-        : undefined)
+      fwiFilehandle ??
+      (fwiPath
+        ? new LocalFile(fwiPath)
+        : fwiUrl
+          ? new RemoteFile(fwiUrl)
+          : undefined)
     this.options = {
       verify: options.verify ?? true,
       maxOutputBytes: limit(
@@ -450,6 +466,34 @@ export class FigWig {
   async getHeader(options: { signal?: AbortSignal } = {}): Promise<Header> {
     return this.completed(
       (await this.state(options.signal)).header,
+      options.signal,
+    )
+  }
+  async getSequenceNames(
+    options: { signal?: AbortSignal } = {},
+  ): Promise<string[]> {
+    const { chromosomes } = await this.getHeader(options)
+    return this.completed(
+      chromosomes.map((chr) => chr.name),
+      options.signal,
+    )
+  }
+  async getSequenceSizes(
+    options: { signal?: AbortSignal } = {},
+  ): Promise<Record<string, number>> {
+    const { chromosomes } = await this.getHeader(options)
+    return this.completed(
+      Object.fromEntries(chromosomes.map((chr) => [chr.name, chr.length])),
+      options.signal,
+    )
+  }
+  async getSequenceSize(
+    seqName: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<number | undefined> {
+    const { chromosomes } = await this.getHeader(options)
+    return this.completed(
+      chromosomes.find((chr) => chr.name === seqName)?.length,
       options.signal,
     )
   }
