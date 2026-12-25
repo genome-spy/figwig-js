@@ -102,6 +102,21 @@ export interface Feature {
   minScore?: number
   maxScore?: number
 }
+/** Parallel columns in feature order. Track indices address header.tracks. */
+export interface FeatureArrays {
+  starts: Uint32Array
+  ends: Uint32Array
+  scores: Float64Array
+  trackIndices: Uint32Array
+  isSummary: boolean
+  /** Present together for view-index summaries only. */
+  minScores?: Float32Array
+  maxScores?: Float32Array
+}
+export interface FeatureArraysMulti extends FeatureArrays {
+  /** Region i occupies [regionOffsets[i], regionOffsets[i + 1]). */
+  regionOffsets: number[]
+}
 export interface FeatureOptions extends ReadOptions {
   /** Bases per pixel. Supply either this or scale to select a zoom. */
   basesPerSpan?: number
