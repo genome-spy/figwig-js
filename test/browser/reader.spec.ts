@@ -709,3 +709,116 @@ test('warm summaries need no HTTP reads when raw-index retention is disabled', a
     expect(result.diagnostics.cacheBytes).toBeGreaterThan(0)
   }
 })
+
+test('view summaries use CORS ranges, share a page across callers and preserve a surviving waiter', async ({
+  page,
+}) => {
+  const requests: string[] = []
+  page.on('request', (req) => {
+    if (req.url().endsWith('view.fw.fwi')) requests.push(req.headers().range)
+  })
+  const result = await page.evaluate(async (url) => {
+    const reader = new window.FigWig({ url, fwiUrl: url + '.fwi' })
+    try {
+      // Prime the header and directory without fetching the fine page.
+      await reader.getFeatures('chr1', 1024, 1025, {
+        tracks: ['x'],
+        basesPerSpan: 8192,
+        requireSummaries: true,
+      })
+      reader.resetDiagnostics()
+      const options = {
+        tracks: ['x'],
+        requireSummaries: true,
+        basesPerSpan: 512,
+      }
+      const controller = new AbortController()
+      const first = reader
+        .getFeatures('chr1', 1024, 1025, {
+          ...options,
+          signal: controller.signal,
+        })
+        .then(
+          () => 'resolved',
+          (e: Error) => e.name,
+        )
+      const second = reader.getFeaturesAsArraysMulti(
+        [
+          { chromosome: 'chr1', start: 1023, end: 1025 },
+          { chromosome: 'chr1', start: 1025, end: 1026 },
+        ],
+        options,
+      )
+      setTimeout(() => controller.abort(), 10)
+      const [aborted, data] = await Promise.all([first, second])
+      const cold = reader.getDiagnostics()
+      reader.resetDiagnostics()
+      const [feature] = await reader.getFeatures('chr1', 1024, 1025, options)
+      return {
+        aborted,
+        offsets: data.regionOffsets,
+        summary: data.isSummary,
+        scores: [...data.scores],
+        maxima: [...data.maxScores!],
+        feature,
+        cold,
+        warm: reader.getDiagnostics(),
+      }
+    } finally {
+      await reader.close()
+    }
+  }, rangeServer.url + '/view.fw')
+  expect(result.aborted).toBe('AbortError')
+  expect(result.summary).toBe(true)
+  expect(result.offsets).toEqual([0, 2, 3])
+  expect(result.scores).toEqual([NaN, 3072 / 1023, 3072 / 1023])
+  expect(result.maxima).toEqual([NaN, 3, 3])
+  expect(result.feature).toMatchObject({
+    start: 1024,
+    end: 2048,
+    score: 3072 / 1023,
+    summary: true,
+  })
+  expect(result.cold.readRequests).toBe(1)
+  expect(result.cold.dataBytes).toBe(0)
+  expect(result.cold.summaryBytes).toBeGreaterThan(0)
+  expect(result.warm.readRequests).toBe(0)
+  expect(requests.length).toBeGreaterThan(0)
+  expect(new Set(requests).size).toBe(requests.length)
+  for (const range of requests) expect(range).toMatch(/^bytes=\d+-\d+$/)
+})
+
+test('view indexes work with browser blobs and no network discovery', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async (url) => {
+    const [fw, index] = await Promise.all(
+      [url, url + '.fwi'].map(
+        async (path) => new window.BlobFile(await (await fetch(path)).blob()),
+      ),
+    )
+    const reader = new window.FigWig({ filehandle: fw, fwiFilehandle: index })
+    try {
+      const rows = await reader.getFeatures('chr1', 2 ** 20, 2 ** 20 + 1, {
+        tracks: ['z'],
+        scale: 1 / 512,
+      })
+      return { rows, diagnostics: reader.getDiagnostics() }
+    } finally {
+      await reader.close()
+    }
+  }, rangeServer.url + '/view.fw')
+  expect(result.rows).toEqual([
+    {
+      start: 2 ** 20,
+      end: 2 ** 20 + 333,
+      score: 334 / 333,
+      minScore: 0,
+      maxScore: 1,
+      track: 'z',
+      trackIndex: 2,
+      summary: true,
+    },
+  ])
+  expect(result.diagnostics.dataBytes).toBe(0)
+})
