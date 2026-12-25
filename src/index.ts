@@ -22,5 +22,6 @@ export type {
   TrackSelection,
   TrackValues,
   ValuesResult,
+  ViewLevel,
   ZoomLevel,
 } from './types.js'

@@ -2,6 +2,7 @@ import {
   alignedRegion,
   visitFeatures,
   copyViewBins,
+  viewTracks,
   resolution,
   type FeatureRegion,
 } from './features.js'
@@ -35,6 +36,7 @@ import type {
   Track,
   TrackSelection,
   ValuesResult,
+  ViewLevel,
   ZoomLevel,
 } from './types.js'
 import { dtypeWidths, parseFixed, parseTables } from './format/header.js'
@@ -1045,6 +1047,18 @@ export class FigWig {
       .sort((a, b) => a.level - b.level)
       .map((l) => ({ ...l, groups: l.groups.sort((a, b) => a - b) }))
   }
+  /** Native widths are global to a view index. No directories or pages are read. */
+  async getViewLevels(options: ReadOptions = {}): Promise<ViewLevel[]> {
+    const signal = this.signal(options.signal)
+    const state = await this.state(signal)
+    aborted(signal)
+    if (!this.select(state.header, options.tracks).length) return []
+    const view = await this.viewIndex(state, signal)
+    return this.completed(
+      view?.widths.map((binSize, level) => ({ level, binSize })) ?? [],
+      signal,
+    )
+  }
   async getBins(
     chromosome: string,
     start: number,
@@ -1060,38 +1074,66 @@ export class FigWig {
     regions: readonly Region[],
     options: BinOptions,
   ): Promise<BinsResult[]> {
-    options = { ...options, signal: this.signal(options.signal) }
-    const { binSize, aggregation = 'mean', missing = 'propagate' } = options
+    const signal = this.signal(options.signal)
+    options = { ...options, signal }
+    const {
+      binSize,
+      aggregation = 'mean',
+      missing = 'propagate',
+      summarySource,
+    } = options
     if (
       !Number.isSafeInteger(binSize) ||
       binSize < 1 ||
       !validAggregationOptions(aggregation, missing)
     )
       throw new RangeError('Invalid binSize, aggregation, or missing policy')
-    if (options.requireSummaries && missing !== 'zero')
+    if (summarySource !== undefined && summarySource !== 'view')
+      throw new RangeError('Invalid summarySource')
+    if (!summarySource && options.requireSummaries && missing !== 'zero')
       throw new RangeError("Required summaries need missing: 'zero'")
-    const state = await this.state(options.signal)
-    aborted(options.signal)
+    const state = await this.state(signal)
+    aborted(signal)
     const tracks = this.select(state.header, options.tracks)
-    regions.forEach((r) => this.region(state.header, r))
+    const chromosomes = regions.map((r) => this.region(state.header, r))
+    const view =
+      summarySource === 'view' && regions.length
+        ? await this.viewIndex(state, signal)
+        : undefined
+    aborted(signal)
+    const native = view?.widths.includes(binSize)
     const countMissing = missing === 'omit' && aggregation === 'mean'
-    // Output coordinates + binary64 sums, plus at most one uint32 NaN count
-    // per track/bin. No allocation is proportional to the genomic span.
+    // Check the whole batch before allocating arrays or reading any pages.
+    const fromView = regions.map((r, i) => {
+      const aligned =
+        r.start === r.end ||
+        (r.start % binSize === 0 &&
+          (r.end % binSize === 0 || r.end === chromosomes[i].length))
+      if (
+        summarySource === 'view' &&
+        options.requireSummaries &&
+        (!native || !aligned)
+      )
+        throw new RangeError(
+          'Required view summaries need a native binSize and chromosome-aligned regions',
+        )
+      return native && aligned
+    })
     this.output(
       regions.reduce(
-        (s, r) =>
+        (s, r, i) =>
           s +
           Math.ceil((r.end - r.start) / binSize) *
-            (8 + tracks.length * (countMissing ? 12 : 8)),
+            (8 + tracks.length * (fromView[i] ? 16 : countMissing ? 12 : 8)),
         0,
       ),
     )
-    const results: BinsResult[] = regions.map((r) => {
+    const results: BinsResult[] = regions.map((r, i) => {
       const n = Math.ceil((r.end - r.start) / binSize)
       return {
         ...r,
         binSize,
-        source: 'values',
+        source: fromView[i] ? 'view' : 'values',
         starts: Uint32Array.from(
           { length: n },
           (_, i) => r.start + i * binSize,
@@ -1099,13 +1141,32 @@ export class FigWig {
         ends: Uint32Array.from({ length: n }, (_, i) =>
           Math.min(r.end, r.start + (i + 1) * binSize),
         ),
-        tracks: tracks.map((track) => ({ track, values: new Float64Array(n) })),
+        tracks: fromView[i]
+          ? viewTracks(tracks, n)
+          : tracks.map((track) => ({ track, values: new Float64Array(n) })),
       }
     })
+    if (view && native) {
+      await this.viewBins(
+        state,
+        view,
+        binSize,
+        results.filter((r) => r.source === 'view'),
+        tracks,
+        signal,
+        missing,
+        aggregation,
+      )
+      aborted(signal)
+    }
     const fallback: number[] = []
     // Check the whole batch before raw reads so required summaries cannot
     // partially fall back.
     for (let i = 0; i < regions.length; i++) {
+      if (summarySource === 'view') {
+        if (!fromView[i]) fallback.push(i)
+        continue
+      }
       if (
         (options.useSummaries || options.requireSummaries) &&
         missing === 'zero' &&
@@ -1121,7 +1182,11 @@ export class FigWig {
       } else fallback.push(i)
     }
     const missingCounts = countMissing
-      ? results.map((r) => r.tracks.map(() => new Uint32Array(r.starts.length)))
+      ? results.map((r) =>
+          r.source === 'view'
+            ? []
+            : r.tracks.map(() => new Uint32Array(r.starts.length)),
+        )
       : undefined
     if (fallback.length)
       await this.visitDecoded(
@@ -1145,6 +1210,7 @@ export class FigWig {
     if (aggregation === 'mean')
       for (let i = 0; i < results.length; i++) {
         const result = results[i]
+        if (result.source === 'view') continue
         for (let t = 0; t < result.tracks.length; t++)
           for (let b = 0; b < result.starts.length; b++) {
             const count =
@@ -1654,26 +1720,15 @@ export class FigWig {
     state: MetadataState,
     view: ViewIndex,
     width: number,
-    regions: readonly Region[],
+    results: FeatureRegion[],
     tracks: Track[],
     signal: AbortSignal,
     missing: MissingPolicy,
+    aggregation: 'mean' | 'sum',
   ) {
     const level = view.widths.indexOf(width),
       span = width * pageBins,
       limit = this.options.maxInflatedBytes
-    const results = regions.map((r) => {
-      const n = Math.ceil((r.end - r.start) / width)
-      return {
-        ...r,
-        tracks: tracks.map((track) => ({
-          track,
-          values: new Float64Array(n),
-          minima: new Float32Array(n),
-          maxima: new Float32Array(n),
-        })),
-      }
-    })
     // A page may serve overlapping regions. Queue neighboring pages together.
     const pages = new Map<
       number,
@@ -1698,6 +1753,7 @@ export class FigWig {
       }
     }
 
+    if (!pages.size) return
     const groups = new Map<number, number[]>()
     tracks.forEach(({ group }, i) => {
       const indices = groups.get(group) ?? []
@@ -1748,6 +1804,7 @@ export class FigWig {
                     start,
                     width,
                     missing,
+                    aggregation,
                   )
               }),
           )
@@ -1771,7 +1828,6 @@ export class FigWig {
       controller.abort(error)
       throw error
     }
-    return results
   }
 
   private async featureData(
@@ -1843,14 +1899,19 @@ export class FigWig {
     if (width === 1) results = await this.getValuesMulti(aligned, read)
     else if (view?.widths.includes(width)) {
       this.output(potential * 16)
-      results = await this.viewBins(
+      results = aligned.map((r) => ({
+        ...r,
+        tracks: viewTracks(tracks, Math.ceil((r.end - r.start) / width)),
+      }))
+      await this.viewBins(
         state,
         view,
         width,
-        aligned,
+        results,
         tracks,
         signal,
         missing,
+        'mean',
       )
     } else {
       results = await this.getBinsMulti(aligned, {

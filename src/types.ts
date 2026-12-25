@@ -82,15 +82,23 @@ export interface BinOptions extends ReadOptions {
   missing?: MissingPolicy
   /** Opt into rounded tile/zoom sums, only with missing:'zero' and aligned bins. */
   useSummaries?: boolean
-  /** Require summaries with missing:'zero' for the whole batch; never read raw chunks. */
+  /** Opt into native .fwi widths instead of embedded summaries. */
+  summarySource?: 'view'
+  /** Require compatible summaries for the whole batch; never read raw chunks. */
   requireSummaries?: boolean
 }
 export interface BinsResult extends ValuesResult {
-  tracks: { track: Track; values: Float64Array }[]
+  tracks: {
+    track: Track
+    values: Float64Array
+    /** Display extrema, present together only for view summaries. */
+    minima?: Float32Array
+    maxima?: Float32Array
+  }[]
   starts: Uint32Array
   ends: Uint32Array
   binSize: number
-  source: 'values' | 'summary'
+  source: 'values' | 'summary' | 'view'
 }
 export interface Feature {
   track: string
@@ -137,6 +145,10 @@ export interface Summary {
   sums: Float32Array | Float64Array
   tracks: readonly Track[]
   available: boolean
+}
+export interface ViewLevel {
+  level: number
+  binSize: number
 }
 export interface ZoomLevel {
   level: number

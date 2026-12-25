@@ -822,3 +822,51 @@ test('view indexes work with browser blobs and no network discovery', async ({
   ])
   expect(result.diagnostics.dataBytes).toBe(0)
 })
+
+test('fixed view bins keep a shared grid across HTTP track selections', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async (url) => {
+    const fw = new window.FigWig({ url, fwiUrl: url + '.fwi' })
+    try {
+      const levels = await fw.getViewLevels()
+      const discovery = fw.getDiagnostics()
+      const regions = [{ chromosome: 'chr1', start: 1024, end: 2048 }]
+      const options = {
+        binSize: levels[0].binSize,
+        summarySource: 'view',
+        requireSummaries: true,
+        missing: 'omit',
+      } as const
+      const outputs = []
+      for (const track of ['x', 'z', 'x']) {
+        fw.resetDiagnostics()
+        const [bins] = await fw.getBinsMulti(regions, {
+          ...options,
+          tracks: [track],
+        })
+        outputs.push({
+          start: bins.starts[0],
+          end: bins.ends[0],
+          score: bins.tracks[0].values[0],
+          max: bins.tracks[0].maxima![0],
+          diagnostics: fw.getDiagnostics(),
+        })
+      }
+      return { discovery, outputs }
+    } finally {
+      await fw.close()
+    }
+  }, rangeServer.url + '/view.fw')
+  expect(result.discovery).toMatchObject({ dataBytes: 0, summaryBytes: 0 })
+  for (const [i, output] of result.outputs.entries()) {
+    expect(output).toMatchObject({
+      start: 1024,
+      end: 2048,
+      score: i === 1 ? 1 : 3072 / 1023,
+      max: i === 1 ? 1 : 3,
+      diagnostics: { dataBytes: 0 },
+    })
+  }
+  expect(result.outputs[2].diagnostics.readRequests).toBe(0)
+})

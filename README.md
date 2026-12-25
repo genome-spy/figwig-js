@@ -225,10 +225,10 @@ const coarse = await fw.getBins('chr1', 0, 1_048_576, {
 console.log(coarse.source) // 'summary' when aligned and available; otherwise 'values'
 ```
 
-The bin API requires `missing: 'zero'` for all summary use, even sums. Tile-aligned
+Embedded summaries require `missing: 'zero'`, even for sums. Tile-aligned
 requests use the coarsest compatible zoom per group; unaligned requests or
 unavailable summaries fall back to raw data. Tile sums are rounded to float32,
-and float64 zoom sums accumulate those rounded values. Summaries have no
+and float64 zoom sums accumulate those rounded values. Embedded summaries have no
 valid-base counts and may differ from full-resolution results. See
 [FINDINGS.md](FINDINGS.md) for format limits versus reader policies.
 
@@ -236,6 +236,52 @@ Set `requireSummaries: true` to forbid raw-data fallback across the entire batch
 It implies summary use without needing `useSummaries: true`, and rejects
 incompatible missing policies, unaligned bins or unavailable summaries. Metadata
 and summary reads may still occur.
+
+### Fixed-resolution view bins
+
+Use `getViewLevels()` to plan a chromosome-relative grid before requesting
+bins. It reads file metadata and the sidecar header only. Widths are shared by
+all tracks. An empty selection or unavailable index returns `[]`. An explicit
+sidecar read failure or corruption rejects the query.
+
+```ts
+const reader = new FigWig({
+  url: 'https://example.org/signals.fw',
+  fwiUrl: 'https://example.org/signals.fw.fwi',
+})
+const [finest] = await reader.getViewLevels()
+if (finest) {
+  const { binSize } = finest
+  const [block] = await reader.getBinsMulti(
+    [{ chromosome: 'chr1', start: 0, end: 64 * binSize }],
+    {
+      tracks: ['atac'],
+      binSize,
+      summarySource: 'view',
+      requireSummaries: true,
+      missing: 'omit',
+    },
+  )
+  const { values, minima, maxima } = block.tracks[0]
+}
+await reader.close()
+```
+
+`summarySource: 'view'` selects view summaries on either bin method,
+independently of `useSummaries`. The
+width must match a native level exactly. Nonempty regions must start and end
+on multiples of that width from chromosome origin, except that a final bin
+can end at the chromosome length. No snapping or automatic zoom selection
+occurs. With `requireSummaries: true`, an incompatible region or unavailable
+level rejects the entire batch before page or raw reads. Otherwise those
+regions use raw values, keeping the requested boundaries.
+
+Results with `source: 'view'` include per-track Float32 `minima` and `maxima`
+alongside Float64 `values`. Sums and means use approximate display sums and
+exact valid counts. The missing policies above apply. Extrema follow the
+display conventions of view features, including a zero baseline for absent
+minima and NaN extrema for all-missing bins under `omit`. Raw and embedded
+results omit the extrema arrays. The output budget includes both arrays.
 
 ## Tile summaries and zooms
 
@@ -312,7 +358,7 @@ retention while keeping in-flight sharing. `clearCache()` clears these caches
 while retaining metadata.
 
 `close()` permanently shuts down the reader: pending and future queries reject
-with `AbortError`, caches clear, and the handle closes once. Repeated calls share
+with `AbortError`, caches clear, and each handle closes once. Repeated calls share
 the same promise, including failures. Operations that ignore cancellation may
 finish, but cannot start later reads or refill caches. Returned arrays remain valid.
 
@@ -330,7 +376,7 @@ Important constructor defaults (bytes unless otherwise stated):
 | `maxInflatedBytes`      |   128 MiB | One inflated payload / decoded chunk / parsed index                                                          |
 | `indexCacheBytes`       |    32 MiB | Retained parsed raw indexes                                                                                  |
 | `chunkCacheBytes`       |    64 MiB | Retained decoded chunks                                                                                      |
-| `summaryCacheBytes`     |    32 MiB | Retained section/restart metadata, descriptor pages, decoded windows and whole summaries                     |
+| `summaryCacheBytes`     |    32 MiB | Embedded summary metadata, windows and levels plus view headers, directories and decoded pages               |
 | `maxConcurrentRequests` |         6 | Reader-wide filehandle read concurrency                                                                      |
 | `coalesceGap`           |      4096 | Maximum gap fetched between nearby chunks or group indexes                                                   |
 | `maxCoalescedBytes`     |     4 MiB | Target maximum coalesced range; a larger single chunk or index/summary section is allowed within read limits |
@@ -384,7 +430,8 @@ has coarser fetch units than [BigWig's spatial indexes](https://github.com/ucscG
   many-track queries; small groups reduce subset overfetch but can require
   more requests.
 - **Summaries:** Ordinary v1 levels are genome-wide streams per group. The
-  restart index permits regional reads inside those streams;
+  restart index permits regional reads inside those streams. The optional
+  `.fwi` sidecar stores independently readable summary pages.
   BigWig uses spatially indexed zoom blocks.
 
 The reader discovers section headers separately, loads selected raw indexes
@@ -400,18 +447,19 @@ baseline was measured; these tradeoffs do not establish a universal ranking.
 This package primarily targets browsers. The formats differ in what a viewer
 can display efficiently:
 
-| Aspect         | BigWig                                           | Figwig                                         |
-| -------------- | ------------------------------------------------ | ---------------------------------------------- |
-| Samples/cells  | Separate files; external collection metadata     | Many tracks and their metadata in one file     |
-| Zoom summaries | Min/max, sums, squared sums, covered-base counts | Rounded sums only                              |
-| Missing values | Gaps distinct from explicit zeros                | Implicit zero; use NaN to preserve missingness |
-| Signal values  | Float32                                          | Integer types and float32/float64              |
+| Aspect         | BigWig                                           | Figwig                                          |
+| -------------- | ------------------------------------------------ | ----------------------------------------------- |
+| Samples/cells  | Separate files; external collection metadata     | Many tracks and their metadata in one file      |
+| Zoom summaries | Min/max, sums, squared sums, covered-base counts | Embedded sums, optional view extrema and counts |
+| Missing values | Gaps distinct from explicit zeros                | Implicit zero; use NaN to preserve missingness  |
+| Signal values  | Float32                                          | Integer types and float32/float64               |
 
 See the [BigWig summary layout](https://github.com/ucscGenomeBrowser/kent/blob/master/src/inc/bbiFile.h)
 and [value types](https://github.com/ucscGenomeBrowser/kent/blob/master/src/inc/bwgInternal.h).
-Figwig suits coordinated sample/cell views, but its sum-only zooms cannot
-distinguish sharp peaks from broad plateaus or provide variability and
-NaN-aware means without finer reads. Rendering must handle its different dtypes;
+Figwig's embedded zooms store rounded sums only. Optional `.fwi` pages add
+approximate extrema for peak envelopes and exact valid-base counts for
+NaN-aware means. Neither source stores squared sums for variance.
+Rendering must handle different dtypes.
 `bw2fw --missing nan` preserves gaps when converting BigWigs.
 
 Worker placement, copying, and decompression backends are reader choices.
