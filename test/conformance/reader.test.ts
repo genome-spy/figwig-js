@@ -333,8 +333,8 @@ describe('independent upstream conformance oracle', () => {
       filehandle: new LocalFile(fixturePath('zlib')),
     })
     const regions = [
-      { chromosome: 'chr1', start: 5, end: 19 },
-      { chromosome: 'chr2', start: 60, end: 74 },
+      { refName: 'chr1', start: 5, end: 19 },
+      { refName: 'chr2', start: 60, end: 74 },
     ]
     const options = {
       tracks: ['ones', 'wide'],
@@ -344,7 +344,7 @@ describe('independent upstream conformance oracle', () => {
     for (let index = 0; index < regions.length; index++) {
       const region = regions[index]!
       const independent = await reader.getFeatures(
-        region.chromosome,
+        region.refName,
         region.start,
         region.end,
         options,
@@ -356,7 +356,7 @@ describe('independent upstream conformance oracle', () => {
           Array.from(
             expectedValues(
               'toy',
-              region.chromosome,
+              region.refName,
               track,
               region.start,
               region.end,
@@ -380,11 +380,11 @@ describe('independent upstream conformance oracle', () => {
     })
     const local = new FigWig({ filehandle: new LocalFile(fixturePath('zlib')) })
     const regions = [
-      { chromosome: 'chr2', start: 90, end: 100 },
-      { chromosome: 'chr1', start: 60, end: 130 },
-      { chromosome: 'chr1', start: 64, end: 64 },
-      { chromosome: 'chr3', start: 0, end: 64 },
-      { chromosome: 'chr1', start: 63, end: 80 },
+      { refName: 'chr2', start: 90, end: 100 },
+      { refName: 'chr1', start: 60, end: 130 },
+      { refName: 'chr1', start: 64, end: 64 },
+      { refName: 'chr3', start: 0, end: 64 },
+      { refName: 'chr1', start: 63, end: 80 },
     ]
     const options = { tracks: ['signal', 'wide', 'ones', 'cell150', 'site300'] }
     const actual = await blob.getValuesMulti(regions, options)
@@ -397,7 +397,7 @@ describe('independent upstream conformance oracle', () => {
           item.values,
           expectedValues(
             'toy',
-            region.chromosome,
+            region.refName,
             item.track.name,
             region.start,
             region.end,

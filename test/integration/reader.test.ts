@@ -30,11 +30,11 @@ test.each(['zlib', 'tracks_zlib', 'appended', 'blocks'])(
     const file = `${name}.fw`,
       bytes = await readFile(resolve(root, file)),
       tracks = name === 'blocks' ? ['u', 'ones'] : ['wide', 'signal', 'ones']
-    const chromosome = name === 'blocks' ? 'chrA' : 'chr1',
+    const refName = name === 'blocks' ? 'chrA' : 'chr1',
       regions = [
-        { chromosome, start: 0, end: 100 },
-        { chromosome, start: 60, end: 150 },
-        { chromosome, start: 20, end: 20 },
+        { refName, start: 0, end: 100 },
+        { refName, start: 60, end: 150 },
+        { refName, start: 20, end: 20 },
       ]
     const filehandle = new RemoteFile(`${server.url}/${file}`)
     const read = filehandle.read.bind(filehandle)
@@ -96,7 +96,7 @@ test('reports progress within a coalesced HTTP read and counts overlapping chunk
     coalesceGap: 100_000,
   })
   try {
-    const region = { chromosome: 'chr1', start: 0, end: 100 }
+    const region = { refName: 'chr1', start: 0, end: 100 }
     const updates: { received: number; total?: number; fetched: number }[] = []
     const [first, second] = await reader.getBinsMulti([region, region], {
       binSize: 10,
@@ -124,7 +124,7 @@ test('reports progress within a coalesced HTTP read and counts overlapping chunk
       ),
     ).toBe(true)
 
-    await reader.getBins(region.chromosome, region.start, region.end, {
+    await reader.getBins(region.refName, region.start, region.end, {
       binSize: 10,
       tracks: ['signal'],
       onProgress(_received, cachedTotal) {
@@ -170,9 +170,9 @@ test('batch deduplication fetches each chunk once and coalescing is configurable
   await settled()
   server.resetMetrics()
   const regions = [
-    { chromosome: 'chr1', start: 0, end: 100 },
-    { chromosome: 'chr1', start: 0, end: 100 },
-    { chromosome: 'chr1', start: 60, end: 150 },
+    { refName: 'chr1', start: 0, end: 100 },
+    { refName: 'chr1', start: 0, end: 100 },
+    { refName: 'chr1', start: 60, end: 150 },
   ]
   const coalesced = new FigWig({
     filehandle: new RemoteFile(`${server.url}/zlib.fw`),

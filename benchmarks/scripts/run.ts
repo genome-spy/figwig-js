@@ -151,16 +151,16 @@ function patterns(parameters: Parameters): Pattern[] {
     Math.floor(Math.min(length, 10_000_000) / binsize) * binsize,
   )
   const regions = [
-    { chromosome: chrom, start: 0, end: small },
-    { chromosome: chrom, start, end: Math.min(length, start + small) },
+    { refName: chrom, start: 0, end: small },
+    { refName: chrom, start, end: Math.min(length, start + small) },
     ...Object.entries(chromosomes)
       .slice(1)
       .map(([name, size]) => ({
-        chromosome: name,
+        refName: name,
         start: 0,
         end: Math.min(size, small),
       })),
-    { chromosome: chrom, start: Math.max(0, length - small), end: length },
+    { refName: chrom, start: Math.max(0, length - small), end: length },
   ]
   return [
     {
@@ -327,7 +327,7 @@ function patterns(parameters: Parameters): Pattern[] {
       name: 'H-sequential',
       run: async (fw) => {
         for (const region of regions)
-          await fw.getValues(region.chromosome, region.start, region.end, {
+          await fw.getValues(region.refName, region.start, region.end, {
             tracks: subset,
           })
       },

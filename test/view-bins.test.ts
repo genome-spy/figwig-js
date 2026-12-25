@@ -18,7 +18,7 @@ const options = {
   requireSummaries: true,
 } as const
 const length = 2 ** 20 + 333
-const first = { chromosome: 'chr1', start: 0, end: 2048 }
+const first = { refName: 'chr1', start: 0, end: 2048 }
 const partial = { ...first, start: 1024, end: 1026 }
 const expected: {
   level: number
@@ -70,7 +70,7 @@ test.each(expected)(
       for (const [t, track] of tracks.entries()) {
         expect([...sum.tracks[t].values]).toEqual(row.sums[t])
         const [single] = await fw.getBinsMulti(
-          [{ chromosome: 'chr1', start, end }],
+          [{ refName: 'chr1', start, end }],
           { ...opts, tracks: [track] },
         )
         expect(single.starts).toEqual(mean.starts)
@@ -102,7 +102,7 @@ test('batches preserve coordinates, order, empty intervals and independent outpu
       { ...first, start: 2 ** 20 - 1024, end: length },
       first,
       { ...first, start: 7, end: 7 },
-      { chromosome: 'empty', start: 0, end: 700 },
+      { refName: 'empty', start: 0, end: 700 },
       first,
     ]
     const [last, a, empty, zero, b] = await fw.getBinsMulti(regions, {

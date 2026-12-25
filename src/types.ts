@@ -63,7 +63,7 @@ export interface ReadOptions {
   onProgress?: ProgressCallback
 }
 export interface Region {
-  chromosome: string
+  refName: string
   start: number
   end: number
 }

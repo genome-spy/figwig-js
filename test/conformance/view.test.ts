@@ -42,7 +42,7 @@ function checkRaw(result: ValuesResult, fixture: Fixture, region: Region) {
   for (const { track, values } of result.tracks) {
     expect(values).toBeInstanceOf(constructors[fixture.dtypes[track.name]])
     const { positions, values: expected } =
-      fixture.signals[result.chromosome][track.name]
+      fixture.signals[result.refName][track.name]
     let j = 0
     while (positions[j] < result.start) j++
     expect(values.length).toBe(result.end - result.start)
@@ -59,8 +59,8 @@ for (const fixture of oracle.cases) {
   const { width, tile, chroms, dtypes, signals } = fixture
   const path = fixturePath('view-sparse-' + width)
   const names = Object.keys(dtypes)
-  const regions = Object.entries(chroms).map(([chromosome, end]) => ({
-    chromosome,
+  const regions = Object.entries(chroms).map(([refName, end]) => ({
+    refName,
     start: 0,
     end,
   }))
@@ -115,12 +115,12 @@ for (const fixture of oracle.cases) {
             aggregation: 'sum',
           })
           const means = await reader.getBinsMulti(regions, options)
-          for (const [i, { chromosome, end }] of regions.entries()) {
+          for (const [i, { refName, end }] of regions.entries()) {
             const result = means[i]
             expect(result.source).toBe('view')
             expect(result.tracks.map((t) => t.track.name)).toEqual(names)
             for (const [t, col] of result.tracks.entries()) {
-              const stored = signals[chromosome][col.track.name].levels[level]
+              const stored = signals[refName][col.track.name].levels[level]
               const bins = Array.from(
                 { length: Math.ceil(end / binSize) },
                 (_, j): Bin =>
@@ -165,14 +165,14 @@ for (const fixture of oracle.cases) {
           const batch: Region[] = Array.from({ length: 3 }, () => {
             const pos = anchors[pick(anchors.length)]
             return {
-              chromosome: 'long',
+              refName: 'long',
               start: Math.max(0, pos - pick(width)),
               end: Math.min(chroms.long, pos + 1 + pick(width)),
             }
           })
           const raw = await reader.getValuesMulti(batch, { tracks })
-          const aligned = batch.map(({ chromosome, start, end }) => ({
-            chromosome,
+          const aligned = batch.map(({ refName, start, end }) => ({
+            refName,
             start: Math.floor(start / binSize) * binSize,
             end: Math.min(chroms.long, Math.ceil(end / binSize) * binSize),
           }))

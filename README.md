@@ -94,10 +94,14 @@ Coordinates are **zero-based, half-open**; chromosome names are case-sensitive.
 Unknown chromosomes or invalid bounds raise `RangeError` without clipping.
 Empty intervals return empty arrays.
 
+**Migrating from 0.4** — Use `refName` in place of `chromosome` in all
+multi-region inputs and numeric results. Single-region calls still take the
+name as their first argument. Header metadata still uses `header.chromosomes`.
+
 ```ts
 const regions = [
-  { chromosome: 'chr1', start: 100, end: 200 },
-  { chromosome: 'chr2', start: 500, end: 600 },
+  { refName: 'chr1', start: 100, end: 200 },
+  { refName: 'chr2', start: 500, end: 600 },
 ]
 const batches = await fw.getValuesMulti(regions, { tracks: ['atac', 'dnase'] })
 ```
@@ -105,7 +109,7 @@ const batches = await fw.getValuesMulti(regions, { tracks: ['atac', 'dnase'] })
 Batches preserve region order and share indexes, chunks, and range coalescing.
 Nearby group-index reads and chunk reads use the same coalescing options.
 Overlapping regions decode a required chunk once. Each numeric result contains
-`chromosome`, `start`, `end`, and `tracks: [{ track, values }]`. Values are always
+`refName`, `start`, `end`, and `tracks: [{ track, values }]`. Values are always
 independent caller-owned output arrays, with no cached-array aliasing.
 `getBinsMulti()` and `getFeaturesMulti()` provide the same multi-region interface
 for bins and feature objects.
@@ -253,7 +257,7 @@ const [finest] = await reader.getViewLevels()
 if (finest) {
   const { binSize } = finest
   const [block] = await reader.getBinsMulti(
-    [{ chromosome: 'chr1', start: 0, end: 64 * binSize }],
+    [{ refName: 'chr1', start: 0, end: 64 * binSize }],
     {
       tracks: ['atac'],
       binSize,

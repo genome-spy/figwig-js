@@ -43,8 +43,8 @@ describe('required summaries', () => {
     await expect(
       reader.getBinsMulti(
         [
-          { chromosome: 'chr1', start: 0, end: 64 },
-          { chromosome: 'chr2', start: 1, end: 65 },
+          { refName: 'chr1', start: 0, end: 64 },
+          { refName: 'chr2', start: 1, end: 65 },
         ],
         {
           tracks: ['wide'],
@@ -136,7 +136,7 @@ describe('required summaries', () => {
     expect(result).toHaveLength(1)
     expect(result[0].score).toBe(Math.fround(2 ** 24 + 1.5) / 64)
     await expect(
-      reader.getFeaturesMulti([{ chromosome: 'chr1', start: 0, end: 1 }], {
+      reader.getFeaturesMulti([{ refName: 'chr1', start: 0, end: 1 }], {
         tracks: ['wide'],
         missing: 'zero',
         requireSummaries: true,
@@ -332,9 +332,9 @@ describe('direct binned aggregation', () => {
         filehandle: new LocalFile(fixturePath(file)),
       })
       const regions = [
-        { chromosome: 'missing', start: 3, end: 125 },
-        { chromosome: 'mixed', start: 5, end: 64 },
-        { chromosome: 'unwritten', start: 1, end: 63 },
+        { refName: 'missing', start: 3, end: 125 },
+        { refName: 'mixed', start: 5, end: 64 },
+        { refName: 'unwritten', start: 1, end: 63 },
       ]
       try {
         for (const missing of ['propagate', 'omit', 'zero'] as const)
@@ -349,7 +349,7 @@ describe('direct binned aggregation', () => {
                 for (let bin = 0; bin < values.length; bin++) {
                   const source = expectedValues(
                     'nan',
-                    result.chromosome,
+                    result.refName,
                     track.name,
                     result.starts[bin],
                     result.ends[bin],
@@ -464,7 +464,7 @@ describe('direct binned aggregation', () => {
                   nanCounts =
                     missing === 'omit' ? new Uint32Array(n) : undefined,
                   result: BinsResult = {
-                    chromosome: 'chr1',
+                    refName: 'chr1',
                     start,
                     end,
                     binSize,
@@ -632,10 +632,10 @@ describe('direct binned aggregation', () => {
         filehandle: new LocalFile(fixturePath(name)),
       })
       const regions = [
-        { chromosome: 'chr2', start: 3, end: 100 },
-        { chromosome: 'chr1', start: 59, end: 148 },
-        { chromosome: 'chr1', start: 65, end: 130 },
-        { chromosome: 'chr3', start: 64, end: 64 },
+        { refName: 'chr2', start: 3, end: 100 },
+        { refName: 'chr1', start: 59, end: 148 },
+        { refName: 'chr1', start: 65, end: 130 },
+        { refName: 'chr3', start: 64, end: 64 },
       ]
       const tracks = ['runs2', 'signal', 'ones', 'random', 'wide', 'site300']
       for (const missing of ['propagate', 'omit', 'zero'] as const) {
@@ -645,8 +645,8 @@ describe('direct binned aggregation', () => {
           aggregation: 'mean',
           missing,
         })
-        expect(result.map((r) => r.chromosome)).toEqual(
-          regions.map((r) => r.chromosome),
+        expect(result.map((r) => r.refName)).toEqual(
+          regions.map((r) => r.refName),
         )
         for (let r = 0; r < regions.length; r++) {
           expect(result[r].tracks.map((t) => t.track.name)).toEqual(tracks)
@@ -654,7 +654,7 @@ describe('direct binned aggregation', () => {
             for (let bin = 0; bin < result[r].starts.length; bin++) {
               const source = expectedValues(
                 'toy',
-                regions[r].chromosome,
+                regions[r].refName,
                 track.track.name,
                 result[r].starts[bin],
                 result[r].ends[bin],

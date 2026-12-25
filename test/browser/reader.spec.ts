@@ -423,8 +423,8 @@ test('requires stored summaries over HTTP without falling back to raw chunks', a
       const batchError = await reader
         .getBinsMulti(
           [
-            { chromosome: 'chr1', start: 0, end: 64 },
-            { chromosome: 'chr2', start: 1, end: 65 },
+            { refName: 'chr1', start: 0, end: 64 },
+            { refName: 'chr2', start: 1, end: 65 },
           ],
           {
             tracks: ['wide'],
@@ -661,8 +661,8 @@ test('warm summaries need no HTTP reads when raw-index retention is disabled', a
         await reader.getSummary(track.group, 1)
         const levels = await reader.getZoomLevels({ tracks: [track.name] }),
           regions = [
-            { chromosome: 'chr1', start: 0, end: 128 },
-            { chromosome: 'chr1', start: 128, end: 256 },
+            { refName: 'chr1', start: 0, end: 128 },
+            { refName: 'chr1', start: 128, end: 256 },
           ],
           options = {
             tracks: [track.name],
@@ -744,8 +744,8 @@ test('view summaries use CORS ranges, share a page across callers and preserve a
         )
       const second = reader.getFeaturesAsArraysMulti(
         [
-          { chromosome: 'chr1', start: 1023, end: 1025 },
-          { chromosome: 'chr1', start: 1025, end: 1026 },
+          { refName: 'chr1', start: 1023, end: 1025 },
+          { refName: 'chr1', start: 1025, end: 1026 },
         ],
         options,
       )
@@ -831,7 +831,7 @@ test('fixed view bins keep a shared grid across HTTP track selections', async ({
     try {
       const levels = await fw.getViewLevels()
       const discovery = fw.getDiagnostics()
-      const regions = [{ chromosome: 'chr1', start: 1024, end: 2048 }]
+      const regions = [{ refName: 'chr1', start: 1024, end: 2048 }]
       const options = {
         binSize: levels[0].binSize,
         summarySource: 'view',

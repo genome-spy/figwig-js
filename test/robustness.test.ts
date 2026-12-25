@@ -413,6 +413,10 @@ describe('query validation, bounded caches, and cancellation', () => {
       await expect(fw.getValues('chr1', 0, 1, { tracks })).rejects.toThrow(
         /track/i,
       )
+    await expect(
+      // @ts-expect-error The former region key is rejected in JS as well.
+      fw.getValuesMulti([{ chromosome: 'chr1', start: 0, end: 1 }]),
+    ).rejects.toThrow(/refName/)
     await expect(fw.getValues('absent', 0, 1)).rejects.toThrow(/chromosome/)
     for (const [start, end] of [
       [-1, 2],
