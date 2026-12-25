@@ -46,13 +46,19 @@ for (const { track, values } of result.tracks) {
 await fw.close()
 ```
 
-`new FigWig({ url })` is a remote convenience constructor. To open local files
-or browser Blobs, supply the appropriate filehandle:
+`new FigWig({ url })` opens a remote file. In Node.js, use `path` for a local
+file and optionally `fwiPath` for its view index. No sidecar is opened unless
+you specify one.
 
 ```ts
-import { LocalFile } from 'generic-filehandle2' // Node.js
-const local = new FigWig({ filehandle: new LocalFile('/data/signals.fw') })
+const local = new FigWig({
+  path: '/data/signals.fw',
+  fwiPath: '/data/signals.fw.fwi',
+})
 ```
+
+Choose one of `filehandle`, `url` or `path` and at most one of `fwiFilehandle`,
+`fwiUrl` or `fwiPath`. In browsers, use a URL or a filehandle such as `BlobFile`.
 
 ```ts
 import { BlobFile } from 'generic-filehandle2' // browser or Node.js Blob
@@ -141,7 +147,7 @@ million potential features per batch applies before zero filtering.
 
 Generate an optional [view index](https://github.com/jmschrei/figwig/blob/v0.4.0/docs/view_index.rst)
 with `figwig view-index signals.fw` (Python 0.4.0, position order, up to 64 tracks
-per group). Supply `fwiUrl` or `fwiFilehandle` to enable it. No index is probed
+per group). Supply `fwiUrl`, `fwiFilehandle` or a Node.js `fwiPath` to enable it. No index is probed
 by default. A stale header or unsupported version falls back to the file.
 Read errors and corruption of recognized indexes reject the query. The reader
 closes both handles. Raw reads always use the original file's integrity checks.
