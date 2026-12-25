@@ -118,6 +118,10 @@ test('default one-base features preserve raw precision and negative zero', async
       tracks: ['wide'],
     })
     expect(features.map(({ score }) => score)).toEqual([2 ** 24 + 1, -0])
+    const columns = await reader.getFeaturesAsArrays('chr1', 10, 12, {
+      tracks: ['wide'],
+    })
+    expect([...columns.scores]).toEqual([2 ** 24 + 1, -0])
     expect(
       (await reader.getFeatures('chr1', 7, 8, { tracks: ['signal'] }))[0].score,
     ).toBeNaN()

@@ -159,6 +159,23 @@ fixed-width queries, `aggregation` and `useSummaries` to `getBins()` or
 `getBinsMulti()` with `binSize`. Set `missing: 'propagate'` to retain the
 previous feature NaN policy.
 
+### Columnar features
+
+`getFeaturesAsArrays()` and `getFeaturesAsArraysMulti()` use the same options,
+order, filtering and zoom selection. They return caller-owned `starts`, `ends`
+and `trackIndices` (Uint32), `scores` (Float64) and an `isSummary` flag. Only view
+summaries add `minScores` and `maxScores` (Float32). Track indices refer to
+`header.tracks`. Filtered columns retain their pre-filter buffer capacity.
+`maxOutputBytes` bounds those columns before filtering. Temporary decoded values
+can coexist with them during packing. The `maxFeatures` limit applies only to
+objects.
+
+```ts
+const data = await fw.getFeaturesAsArraysMulti(regions, { tracks: ['atac'] })
+// Each region occupies a half-open slice of every column.
+const first = data.scores.subarray(data.regionOffsets[0], data.regionOffsets[1])
+```
+
 ## Binned values and missing data
 
 `getBins()` and `getBinsMulti()` add arbitrary binning as a reader convenience.

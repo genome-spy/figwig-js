@@ -1,5 +1,6 @@
 import {
   alignedRegion,
+  visitFeatures,
   copyViewBins,
   resolution,
   type FeatureRegion,
@@ -21,6 +22,8 @@ import type {
   Diagnostics,
   DType,
   Feature,
+  FeatureArrays,
+  FeatureArraysMulti,
   FeatureOptions,
   FigWigOptions,
   Header,
@@ -1774,6 +1777,7 @@ export class FigWig {
   private async featureData(
     regions: readonly Region[],
     options: FeatureOptions,
+    format: 'objects' | 'arrays' | 'multi',
   ) {
     const signal = this.signal(options.signal)
     const maxWidth = resolution(options),
@@ -1823,7 +1827,14 @@ export class FigWig {
       (n, r) => n + Math.ceil((r.end - r.start) / width) * tracks.length,
       0,
     )
-    if (potential > this.options.maxFeatures)
+    const extrema = view?.widths.includes(width) ?? false
+    if (format !== 'objects') {
+      // Coordinates, track index, double score, optional display extrema.
+      this.output(
+        potential * (extrema ? 28 : 20) +
+          (format === 'multi' ? 8 * (regions.length + 1) : 0),
+      )
+    } else if (potential > this.options.maxFeatures)
       throw new RangeError(
         'Requested features exceed maxFeatures; use getBins or a coarser resolution',
       )
@@ -1850,7 +1861,7 @@ export class FigWig {
       })
     }
     aborted(signal)
-    return { results, width }
+    return { results, width, potential, extrema }
   }
 
   async getFeatures(
@@ -1868,40 +1879,114 @@ export class FigWig {
     regions: readonly Region[],
     options: FeatureOptions = {},
   ): Promise<Feature[][]> {
-    const { results, width } = await this.featureData(regions, options)
+    const { results, width } = await this.featureData(
+      regions,
+      options,
+      'objects',
+    )
     return this.completed(
       results.map((result) => {
         const features: Feature[] = []
-        for (const { track, values, minima, maxima } of result.tracks) {
-          for (let i = 0; i < values.length; i++) {
-            let score = values[i]
-            if (
-              width === 1 &&
-              options.missing === 'zero' &&
-              Number.isNaN(score)
-            )
-              score = 0
-            if (options.includeZeros === false && score === 0) continue
-            const start = result.start + i * width
+        visitFeatures(
+          result,
+          width,
+          options,
+          (track, start, end, score, min, max) => {
             const feature: Feature = {
               track: track.name,
               trackIndex: track.index,
               start,
-              end: Math.min(start + width, result.end),
+              end,
               score,
             }
             if (width > 1) feature.summary = true
-            if (minima && maxima) {
-              feature.minScore = minima[i]
-              feature.maxScore = maxima[i]
+            if (min !== undefined && max !== undefined) {
+              feature.minScore = min
+              feature.maxScore = max
             }
             features.push(feature)
-          }
-        }
+          },
+        )
         return features
       }),
       options.signal,
     )
+  }
+  async getFeaturesAsArrays(
+    chromosome: string,
+    start: number,
+    end: number,
+    options: FeatureOptions = {},
+  ): Promise<FeatureArrays> {
+    const data = await this.featureData(
+      [{ chromosome, start, end }],
+      options,
+      'arrays',
+    )
+    return this.completed(this.packFeatures(data, options), options.signal)
+  }
+  async getFeaturesAsArraysMulti(
+    regions: readonly Region[],
+    options: FeatureOptions = {},
+  ): Promise<FeatureArraysMulti> {
+    const data = await this.featureData(regions, options, 'multi')
+    const regionOffsets = [0]
+    const columns = this.packFeatures(data, options, regionOffsets)
+    return this.completed({ ...columns, regionOffsets }, options.signal)
+  }
+  private packFeatures(
+    {
+      results,
+      width,
+      potential,
+      extrema,
+    }: {
+      results: FeatureRegion[]
+      width: number
+      potential: number
+      extrema: boolean
+    },
+    options: FeatureOptions,
+    regionOffsets?: number[],
+  ): FeatureArrays {
+    const starts = new Uint32Array(potential),
+      ends = new Uint32Array(potential),
+      trackIndices = new Uint32Array(potential),
+      scores = new Float64Array(potential),
+      minima = extrema ? new Float32Array(potential) : undefined,
+      maxima = extrema ? new Float32Array(potential) : undefined
+    let n = 0
+    for (const result of results) {
+      visitFeatures(
+        result,
+        width,
+        options,
+        (track, start, end, score, min, max) => {
+          starts[n] = start
+          ends[n] = end
+          trackIndices[n] = track.index
+          scores[n] = score
+          if (minima && maxima) {
+            minima[n] = min!
+            maxima[n] = max!
+          }
+          n++
+        },
+      )
+      regionOffsets?.push(n)
+    }
+    const columns: FeatureArrays = {
+      starts: starts.subarray(0, n),
+      ends: ends.subarray(0, n),
+      scores: scores.subarray(0, n),
+      trackIndices: trackIndices.subarray(0, n),
+      isSummary: width > 1,
+    }
+    if (minima && maxima) {
+      columns.minScores = minima.subarray(0, n)
+      columns.maxScores = maxima.subarray(0, n)
+    }
+    return columns
   }
   getDiagnostics(): Diagnostics {
     return {

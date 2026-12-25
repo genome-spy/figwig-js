@@ -7,6 +7,8 @@ export type {
   Diagnostics,
   DType,
   Feature,
+  FeatureArrays,
+  FeatureArraysMulti,
   FeatureOptions,
   FigWigOptions,
   Header,

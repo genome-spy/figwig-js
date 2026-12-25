@@ -75,3 +75,36 @@ export function copyViewBins(
     }
   }
 }
+
+/** One ordering and filtering rule for object and columnar display results. */
+export function visitFeatures(
+  result: FeatureRegion,
+  width: number,
+  options: FeatureOptions,
+  emit: (
+    track: Track,
+    start: number,
+    end: number,
+    score: number,
+    min?: number,
+    max?: number,
+  ) => void,
+) {
+  for (const { track, values, minima, maxima } of result.tracks) {
+    for (let i = 0; i < values.length; i++) {
+      let score = values[i]
+      if (width === 1 && options.missing === 'zero' && Number.isNaN(score))
+        score = 0
+      if (options.includeZeros === false && score === 0) continue
+      const start = result.start + i * width
+      emit(
+        track,
+        start,
+        Math.min(result.end, start + width),
+        score,
+        minima?.[i],
+        maxima?.[i],
+      )
+    }
+  }
+}
