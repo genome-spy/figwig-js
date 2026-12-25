@@ -147,6 +147,115 @@ for (const fixture of oracle.cases) {
       },
     )
 
+    // The pinned Python oracle stores sums, valid counts and extrema at
+    // each native level. Reduce those independently of the JS page layout.
+    test.each([
+      [2, 0],
+      [3, 0],
+      [4, 0],
+      [8, 0],
+      [24, 0],
+      [32, 1],
+      [512, 2],
+    ])(
+      'combines %i base widths from native level %i',
+      async (multiple, level) => {
+        const reader = open()
+        try {
+          const binSize = width * multiple,
+            native = width * 16 ** level
+          const options = {
+            binSize,
+            summarySource: 'view',
+            requireSummaries: true,
+            missing: 'omit',
+          } as const
+          const results = await reader.getBinsMulti(regions, options)
+          for (const [i, { refName, end }] of regions.entries()) {
+            const result = results[i]
+            expect(result.source).toBe('view')
+            expect(result.binSize).toBe(binSize)
+            for (const col of result.tracks) {
+              const stored = signals[refName][col.track.name].levels[level]
+              const means = [],
+                minima = [],
+                maxima = []
+              for (let start = 0; start < end; start += binSize) {
+                const bins: Bin[] = []
+                for (
+                  let pos = start;
+                  pos < Math.min(end, start + binSize);
+                  pos += native
+                )
+                  bins.push(
+                    stored[pos / native] ?? [
+                      0,
+                      Math.min(native, end - pos),
+                      0,
+                      0,
+                    ],
+                  )
+                const valid = bins.filter((b) => b[1] > 0)
+                const sum = valid.reduce((n, b) => n + b[0], 0)
+                const count = valid.reduce((n, b) => n + b[1], 0)
+                means.push(sum / count)
+                minima.push(count ? Math.min(...valid.map((b) => b[2])) : NaN)
+                maxima.push(count ? Math.max(...valid.map((b) => b[3])) : NaN)
+              }
+              expect([...col.values]).toEqual(means)
+              expect([...col.minima!]).toEqual(minima)
+              expect([...col.maxima!]).toEqual(maxima)
+            }
+          }
+          expect(reader.getDiagnostics().dataBytes).toBe(0)
+        } finally {
+          await reader.close()
+        }
+      },
+    )
+
+    test('combines unequal coverage across pages at the chromosome end', async () => {
+      const reader = open()
+      try {
+        const start = 1023 * width,
+          end = chroms.long,
+          binSize = 3 * width
+        const [left, right] = [1023, 1024].map(
+          (i) => signals.long.mask.levels[0][i],
+        )
+        const sum = left[0] + right[0],
+          count = left[1] + right[1]
+        expect(count).toBeLessThan(end - start)
+        for (const missing of ['omit', 'zero', 'propagate'] as const) {
+          for (const aggregation of ['sum', 'mean'] as const) {
+            const result = await reader.getBins('long', start, end, {
+              binSize,
+              tracks: ['mask'],
+              missing,
+              aggregation,
+              summarySource: 'view',
+              requireSummaries: true,
+            })
+            expect([...result.starts]).toEqual([start])
+            expect([...result.ends]).toEqual([end])
+            const denominator = missing === 'omit' ? count : end - start
+            const value = aggregation === 'sum' ? sum : sum / denominator
+            const col = result.tracks[0]
+            expect(col.values[0]).toBe(missing === 'propagate' ? NaN : value)
+            expect(col.minima![0]).toBe(
+              missing === 'propagate' ? NaN : Math.min(left[2], right[2]),
+            )
+            expect(col.maxima![0]).toBe(
+              missing === 'propagate' ? NaN : Math.max(left[3], right[3]),
+            )
+          }
+        }
+        expect(reader.getDiagnostics().dataBytes).toBe(0)
+      } finally {
+        await reader.close()
+      }
+    })
+
     test('seeded windows and track subsets agree with Python bases and native display bins', async () => {
       // Anchor at populated positions so even short random queries exercise sparse chunks.
       let seed = fixture.seed

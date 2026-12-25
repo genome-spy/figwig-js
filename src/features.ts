@@ -51,38 +51,85 @@ export function viewTracks(tracks: Track[], n: number) {
   }))
 }
 
-/** Fill only the requested portion. Unstored pages are already zero-filled. */
+// Only a bin that crosses a page boundary needs temporary storage.
+export interface ViewCarry {
+  sum: number
+  count: number
+  min: number
+  max: number
+}
+
 export function copyViewBins(
   result: FeatureRegion,
   indices: number[],
   slots: Uint32Array,
-  page: ViewPage,
+  page: ViewPage | undefined,
   pageStart: number,
   width: number,
   missing: MissingPolicy,
   aggregation: 'mean' | 'sum',
+  binSize: number,
+  carry?: Map<FeatureTrack, ViewCarry>,
 ) {
   const start = Math.max(result.start, pageStart)
   const end = Math.min(result.end, pageStart + width * pageBins)
   for (const index of indices) {
-    const { track, values, minima, maxima } = result.tracks[index]
-    for (let pos = start; pos < end; pos += width) {
-      const i = (pos - result.start) / width,
-        j = slots[track.index] * page.bins + (pos - pageStart) / width
-      const length = Math.min(width, end - pos),
-        count = page.counts?.[j] ?? length
+    const column = result.tracks[index]
+    const { track, values, minima, maxima } = column
+    const base = page ? slots[track.index] * page.bins : 0
+    for (
+      let i = Math.floor((start - result.start) / binSize);
+      i < values.length;
+      i++
+    ) {
+      const left = result.start + i * binSize
+      if (left >= end) break
+      const right = Math.min(left + binSize, result.end),
+        length = right - left
+      let sum: number, count: number, min: number, max: number
+      if (!carry) {
+        const j = base + (left - pageStart) / width
+        sum = page!.sums[j]
+        count = page!.counts?.[j] ?? length
+        min = page!.minima?.[j] ?? 0
+        max = page!.maxima[j]
+      } else {
+        const prev = carry.get(column)
+        sum = prev?.sum ?? 0
+        count = prev?.count ?? 0
+        min = prev?.min ?? Infinity
+        max = prev?.max ?? -Infinity
+        const from = Math.max(start, left),
+          to = Math.min(end, right)
+        if (!page) {
+          count += to - from
+          min = Math.min(min, 0)
+          max = Math.max(max, 0)
+        } else {
+          for (let pos = from; pos < to; pos += width) {
+            const j = base + (pos - pageStart) / width
+            const valid = page.counts?.[j] ?? Math.min(width, to - pos)
+            if (!valid) continue
+            sum += page.sums[j]
+            count += valid
+            min = Math.min(min, page.minima?.[j] ?? 0)
+            max = Math.max(max, page.maxima[j])
+          }
+        }
+        if (right > end) {
+          carry.set(column, { sum, count, min, max })
+          break
+        }
+        if (prev) carry.delete(column)
+      }
       const incomplete = count < length
       const invalid =
         missing === 'omit' ? count === 0 : missing === 'propagate' && incomplete
       const fill = missing === 'zero' && incomplete
-      const min = page.minima?.[j] ?? 0,
-        max = page.maxima[j]
       if (aggregation === 'sum')
-        values[i] = missing === 'propagate' && incomplete ? NaN : page.sums[j]
+        values[i] = missing === 'propagate' && incomplete ? NaN : sum
       else
-        values[i] = invalid
-          ? NaN
-          : page.sums[j] / (missing === 'omit' ? count : length)
+        values[i] = invalid ? NaN : sum / (missing === 'omit' ? count : length)
       minima![i] = invalid ? NaN : fill ? Math.min(0, min) : min
       maxima![i] = invalid ? NaN : fill ? Math.max(0, max) : max
     }

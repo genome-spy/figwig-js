@@ -298,11 +298,16 @@ await reader.close()
 ```
 
 `summarySource: 'view'` selects view summaries on either bin method,
-independently of `useSummaries`. The
-width must match a native level exactly. Nonempty regions must start and end
-on multiples of that width from chromosome origin, except that a final bin
-can end at the chromosome length. No snapping or automatic zoom selection
-occurs. With `requireSummaries: true`, an incompatible region or unavailable
+independently of `useSummaries`. The reader uses the coarsest native width
+that divides `binSize` evenly. For example, with 1,024 and 16,384 bp levels,
+an 8,192 bp bin combines eight 1,024 bp summaries. Widths larger than the
+coarsest level also work when divisible by a native width. Means use combined
+sums and valid counts, so bins with fewer valid bases contribute less weight
+under `missing: 'omit'`.
+
+Nonempty regions must start and end on multiples of the requested `binSize`
+from chromosome origin, except that a final bin can end at the chromosome
+length. With `requireSummaries: true`, an incompatible region or unavailable
 level rejects the entire batch before page or raw reads. Otherwise those
 regions use raw values, keeping the requested boundaries.
 
@@ -403,7 +408,7 @@ Important constructor defaults (bytes unless otherwise stated):
 | ----------------------- | --------: | ------------------------------------------------------------------------------------------------------------ |
 | `maxOutputBytes`        |   256 MiB | Total numeric output allocation per batch                                                                    |
 | `maxReadBytes`          |    64 MiB | One filehandle read, including metadata/index/summary sections                                               |
-| `maxInflatedBytes`      |   128 MiB | One inflated payload / decoded chunk / parsed index                                                          |
+| `maxInflatedBytes`      |   128 MiB | One inflated payload / decoded chunk / parsed index / combined view query plan                               |
 | `indexCacheBytes`       |    32 MiB | Retained parsed raw indexes                                                                                  |
 | `chunkCacheBytes`       |    64 MiB | Retained decoded chunks                                                                                      |
 | `summaryCacheBytes`     |    32 MiB | Embedded summary metadata, windows and levels plus view headers, directories and decoded pages               |
