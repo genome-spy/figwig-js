@@ -17,3 +17,4 @@ benchmarks/fixtures/
 benchmarks/measurements/
 benchmarks/results/
 test/fixtures/view-expected.json
+test/fixtures/view-sparse.json
