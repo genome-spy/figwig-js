@@ -42,6 +42,15 @@ export function alignedRegion(r: Region, width: number, length: number) {
   }
 }
 
+export function viewTracks(tracks: Track[], n: number) {
+  return tracks.map((track) => ({
+    track,
+    values: new Float64Array(n),
+    minima: new Float32Array(n),
+    maxima: new Float32Array(n),
+  }))
+}
+
 /** Fill only the requested portion. Unstored pages are already zero-filled. */
 export function copyViewBins(
   result: FeatureRegion,
@@ -51,6 +60,7 @@ export function copyViewBins(
   pageStart: number,
   width: number,
   missing: MissingPolicy,
+  aggregation: 'mean' | 'sum',
 ) {
   const start = Math.max(result.start, pageStart)
   const end = Math.min(result.end, pageStart + width * pageBins)
@@ -67,9 +77,12 @@ export function copyViewBins(
       const fill = missing === 'zero' && incomplete
       const min = page.minima?.[j] ?? 0,
         max = page.maxima[j]
-      values[i] = invalid
-        ? NaN
-        : page.sums[j] / (missing === 'omit' ? count : length)
+      if (aggregation === 'sum')
+        values[i] = missing === 'propagate' && incomplete ? NaN : page.sums[j]
+      else
+        values[i] = invalid
+          ? NaN
+          : page.sums[j] / (missing === 'omit' ? count : length)
       minima![i] = invalid ? NaN : fill ? Math.min(0, min) : min
       maxima![i] = invalid ? NaN : fill ? Math.max(0, max) : max
     }
