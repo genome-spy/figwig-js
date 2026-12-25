@@ -1,5 +1,15 @@
 # @genome-spy/figwig
 
+## 0.6.0
+
+### Fixed-width view summaries
+
+[`getBins()` and `getBinsMulti()`](https://github.com/genome-spy/figwig-js/pull/14) now support integer multiples of native view-index widths. With `summarySource: 'view'`, the reader chooses the coarsest native width that evenly divides `binSize`. For example, an 8,192 bp bin can combine eight 1,024 bp summaries. The requested grid stays fixed, and means use the combined sums and valid counts.
+
+**Upgrading from 0.5.0** — Aligned queries that previously fell back to raw values may now return `source: 'view'` with display extrema. Scores can differ because the view index stores rounded sums. Queries with `requireSummaries: true` can now succeed at these widths.
+
+To keep raw-derived results, omit `summarySource` and leave `useSummaries` and `requireSummaries` disabled. Automatic zoom selection in `getFeatures()` is unchanged.
+
 ## 0.5.0
 
 ### Breaking changes and migration from 0.4.x
