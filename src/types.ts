@@ -82,7 +82,7 @@ export interface BinOptions extends ReadOptions {
   missing?: MissingPolicy
   /** Opt into rounded tile/zoom sums, only with missing:'zero' and aligned bins. */
   useSummaries?: boolean
-  /** Opt into native .fwi widths instead of embedded summaries. */
+  /** Use the coarsest .fwi width that evenly divides binSize. */
   summarySource?: 'view'
   /** Require compatible summaries for the whole batch; never read raw chunks. */
   requireSummaries?: boolean

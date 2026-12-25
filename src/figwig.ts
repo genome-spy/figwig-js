@@ -2,6 +2,8 @@ import {
   alignedRegion,
   visitFeatures,
   copyViewBins,
+  type ViewCarry,
+  type FeatureTrack,
   viewTracks,
   resolution,
   type FeatureRegion,
@@ -1236,7 +1238,7 @@ export class FigWig {
         ? await this.viewIndex(state, signal)
         : undefined
     aborted(signal)
-    const native = view?.widths.includes(binSize)
+    const nativeWidth = view?.widths.filter((w) => binSize % w === 0).at(-1)
     const countMissing = missing === 'omit' && aggregation === 'mean'
     // Check the whole batch before allocating arrays or reading any pages.
     const fromView = regions.map((r, i) => {
@@ -1247,12 +1249,12 @@ export class FigWig {
       if (
         summarySource === 'view' &&
         options.requireSummaries &&
-        (!native || !aligned)
+        (!nativeWidth || !aligned)
       )
         throw new RangeError(
-          'Required view summaries need a native binSize and chromosome-aligned regions',
+          'Required view summaries need a binSize divisible by a native width and chromosome-aligned regions',
         )
-      return native && aligned
+      return nativeWidth !== undefined && aligned
     })
     this.output(
       regions.reduce(
@@ -1281,16 +1283,17 @@ export class FigWig {
           : tracks.map((track) => ({ track, values: new Float64Array(n) })),
       }
     })
-    if (view && native) {
+    if (view && nativeWidth) {
       await this.viewBins(
         state,
         view,
-        binSize,
+        nativeWidth,
         results.filter((r) => r.source === 'view'),
         tracks,
         signal,
         missing,
         aggregation,
+        binSize,
       )
       aborted(signal)
     }
@@ -1852,9 +1855,12 @@ export class FigWig {
     signal: AbortSignal,
     missing: MissingPolicy,
     aggregation: 'mean' | 'sum',
+    binSize = width,
   ) {
+    if (!tracks.length) return
     const level = view.widths.indexOf(width),
       span = width * pageBins
+    let planBytes = 0
     // A page may serve overlapping regions. Queue neighboring pages together.
     const pages = new Map<
       number,
@@ -1863,19 +1869,29 @@ export class FigWig {
     for (const result of results) {
       if (result.start === result.end) continue
       const chr = this.region(state.header, result)
-      for (
-        let p = Math.floor(result.start / span);
-        p * span < result.end;
-        p++
-      ) {
+      const first = Math.floor(result.start / span),
+        last = Math.ceil(result.end / span)
+      // One coarse bin can span many pages. Budget target references and
+      // at most one unfinished bin per selected track across page boundaries.
+      if (last - first > 1 && span % binSize !== 0)
+        planBytes += tracks.length * 128
+      for (let p = first; p < last; p++) {
         const id = view.first[level][chr.id] + p
-        const page = pages.get(id) ?? {
+        const existing = pages.get(id)
+        if (binSize !== width) {
+          planBytes += 16 + (existing ? 0 : 256)
+          check(
+            planBytes <= this.options.maxInflatedBytes,
+            'view query planning exceeds maxInflatedBytes',
+          )
+        }
+        const page = existing ?? {
           start: p * span,
           length: Math.min(span, chr.length - p * span),
           targets: [] as FeatureRegion[],
         }
         page.targets.push(result)
-        pages.set(id, page)
+        if (!existing) pages.set(id, page)
       }
     }
 
@@ -1886,6 +1902,10 @@ export class FigWig {
       indices.push(i)
       groups.set(group, indices)
     })
+    // A combined bin can span pages. Fetch concurrently but reduce in genomic
+    // order, including absent pages (valid zeros) and out-of-order regions.
+    const ordered = [...pages]
+    if (binSize !== width) ordered.sort(([a], [b]) => a - b)
     const pending = groups.entries()
     const controller = new AbortController()
     signal = AbortSignal.any([signal, controller.signal])
@@ -1894,37 +1914,46 @@ export class FigWig {
         aborted(signal)
         const g = view.groups[group]
         const offsets = await this.viewDirectory(group, view, signal)
-        const requests = [...pages].filter(
-          ([id]) => offsets[id] !== offsets[id + 1],
-        )
+        const carry =
+          binSize === width ? undefined : new Map<FeatureTrack, ViewCarry>()
+        const requests = carry
+          ? ordered
+          : ordered.filter(([id]) => offsets[id] !== offsets[id + 1])
         for (let i = 0; i < requests.length; i += 4) {
-          await Promise.all(
-            requests
-              .slice(i, i + 4)
-              .map(async ([id, { start, length, targets }]) => {
-                const page = await this.viewPage(
-                  group,
-                  id,
-                  offsets,
-                  g.tracks,
-                  length,
-                  width,
-                  level === 0 ? state.fixed.tile : undefined,
-                  signal,
-                )
-                for (const result of targets)
-                  copyViewBins(
-                    result,
-                    indices,
-                    state.trackSlots,
-                    page,
-                    start,
+          const batch = requests.slice(i, i + 4)
+          const loaded = await Promise.all(
+            batch.map(([id, { length }]) =>
+              offsets[id] === offsets[id + 1]
+                ? undefined
+                : this.viewPage(
+                    group,
+                    id,
+                    offsets,
+                    g.tracks,
+                    length,
                     width,
-                    missing,
-                    aggregation,
-                  )
-              }),
+                    level === 0 ? state.fixed.tile : undefined,
+                    signal,
+                  ),
+            ),
           )
+          aborted(signal)
+          for (let j = 0; j < batch.length; j++) {
+            const { start, targets } = batch[j][1]
+            for (const result of targets)
+              copyViewBins(
+                result,
+                indices,
+                state.trackSlots,
+                loaded[j],
+                start,
+                width,
+                missing,
+                aggregation,
+                binSize,
+                carry,
+              )
+          }
         }
       }
     }

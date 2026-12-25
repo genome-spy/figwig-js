@@ -165,7 +165,7 @@ test('required batches reject before payloads; optional views fall back per regi
       )
     }
     await expect(
-      fw.getBinsMulti([first], { ...options, binSize: 2048 }),
+      fw.getBinsMulti([{ ...first, end: 1536 }], { ...options, binSize: 1536 }),
     ).rejects.toThrow(/native/)
     expect(fw.getDiagnostics()).toMatchObject({ summaryBytes: 0, dataBytes: 0 })
     const [mixed, raw] = await fw.getBinsMulti([first, partial], {
@@ -223,6 +223,107 @@ test('the byte budget counts coordinates, values and both extrema before page re
     await expect(
       fw.getBinsMulti([first], { ...options, signal }),
     ).rejects.toMatchObject({ name: 'AbortError' })
+  } finally {
+    await fw.close()
+  }
+})
+
+test('multiples keep the requested grid and only fall back for incompatible regions', async () => {
+  const fw = open()
+  try {
+    const opts = { ...options, binSize: 8192 }
+    const grid = { ...first, end: 65536 }
+    const unaligned = { ...grid, start: 1024 }
+    await expect(fw.getBinsMulti([grid, unaligned], opts)).rejects.toThrow(
+      /aligned/,
+    )
+    expect(fw.getDiagnostics()).toMatchObject({ dataBytes: 0, summaryBytes: 0 })
+    const [view, raw] = await fw.getBinsMulti([grid, unaligned], {
+      ...opts,
+      requireSummaries: false,
+    })
+    expect(view.source).toBe('view')
+    expect([...view.starts]).toEqual(
+      Array.from({ length: 8 }, (_, i) => 8192 * i),
+    )
+    expect(view.tracks[0].values).toHaveLength(8)
+    expect(raw.source).toBe('values')
+    expect(raw.starts[0]).toBe(1024)
+    expect(
+      (
+        await fw.getBins('chr1', 0, 1536, {
+          ...options,
+          binSize: 1536,
+          requireSummaries: false,
+        })
+      ).source,
+    ).toBe('values')
+  } finally {
+    await fw.close()
+  }
+})
+
+test('combined bins allocate only requested output and exclude missing bins from extrema', async () => {
+  const fw = open(24)
+  try {
+    const opts = { ...options, binSize: 2048 }
+    const result = await fw.getBins('chr1', 0, 2048, opts)
+    const col = result.tracks[0]
+    expect([...col.values]).toEqual([3072 / 1023])
+    expect([...col.minima!]).toEqual([3])
+    expect([...col.maxima!]).toEqual([3])
+    await expect(fw.getBins('chr1', 0, 4096, opts)).rejects.toThrow(
+      /maxOutputBytes/,
+    )
+    expect(fw.getDiagnostics().dataBytes).toBe(0)
+  } finally {
+    await fw.close()
+  }
+})
+
+test('overlapping combined bins spanning pages have independent results', async () => {
+  const fw = open()
+  try {
+    const binSize = 3 * 1024
+    const start = 1023 * 1024
+    const whole = { ...first, start, end: length }
+    const [a, empty, b] = await fw.getBinsMulti(
+      [whole, { refName: 'empty', start: 0, end: 700 }, whole],
+      { ...options, tracks: ['z', 'x'], binSize },
+    )
+    expect([...a.tracks[0].values]).toEqual([334 / (length - start)])
+    expect([...a.tracks[0].minima!]).toEqual([0])
+    expect([...empty.tracks[0].values]).toEqual([0])
+    expect([...empty.tracks[0].minima!]).toEqual([0])
+    expect([...empty.tracks[0].maxima!]).toEqual([0])
+    expect(b).toEqual(a)
+    a.tracks[0].values.fill(0)
+    expect(b.tracks[0].values[0]).toBe(334 / (length - start))
+    expect(fw.getDiagnostics().dataBytes).toBe(0)
+  } finally {
+    await fw.close()
+  }
+})
+
+test('combined page planning is bounded even when many regions each return one bin', async () => {
+  const fw = new FigWig({
+    path,
+    fwiPath: path + '.fwi',
+    maxInflatedBytes: 65536,
+  })
+  try {
+    const regions = Array.from({ length: 2200 }, () => ({
+      ...first,
+      end: length,
+    }))
+    const opts = { ...options, binSize: 1025 * 1024 }
+    await expect(fw.getBinsMulti(regions, opts)).rejects.toThrow(
+      /view query planning exceeds maxInflatedBytes/,
+    )
+    const empty = await fw.getBinsMulti(regions, { ...opts, tracks: [] })
+    expect(empty).toHaveLength(regions.length)
+    expect(empty[0].tracks).toEqual([])
+    expect(fw.getDiagnostics()).toMatchObject({ summaryBytes: 0, dataBytes: 0 })
   } finally {
     await fw.close()
   }
