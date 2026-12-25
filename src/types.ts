@@ -98,14 +98,18 @@ export interface Feature {
   start: number
   end: number
   score: number
+  summary?: true
+  minScore?: number
+  maxScore?: number
 }
 export interface FeatureOptions extends ReadOptions {
+  /** Bases per pixel. Supply either this or scale to select a zoom. */
   basesPerSpan?: number
-  aggregation?: 'sum' | 'mean'
-  /** NaN handling at every span. Default: propagate. */
+  /** Pixels per base. */
+  scale?: number
+  /** Missing bases in visualization means. Default: omit. */
   missing?: MissingPolicy
-  useSummaries?: boolean
-  /** Require summaries with missing:'zero', including when basesPerSpan is 1. */
+  /** Fail instead of fetching full-resolution values. */
   requireSummaries?: boolean
   /** Include zero intervals after missing-value handling; default true. */
   includeZeros?: boolean
@@ -147,6 +151,8 @@ export interface Diagnostics {
 export interface FigWigOptions {
   filehandle?: GenericFilehandle
   url?: string
+  fwiUrl?: string
+  fwiFilehandle?: GenericFilehandle
   /** Verify CRCs of all chunks, beyond the mandatory zlib/stored-chunk checks. Default true. */
   verify?: boolean
   maxOutputBytes?: number

@@ -13,18 +13,15 @@ const open = (maxOutputBytes?: number) =>
   })
 
 test.each([
-  { aggregation: 'sum', missing: 'propagate', expected: NaN },
-  { aggregation: 'sum', missing: 'omit', expected: 0 },
-  { aggregation: 'sum', missing: 'zero', expected: 0 },
-  { aggregation: 'mean', missing: 'propagate', expected: NaN },
-  { aggregation: 'mean', missing: 'omit', expected: NaN },
-  { aggregation: 'mean', missing: 'zero', expected: 0 },
+  { missing: 'propagate', expected: NaN },
+  { missing: 'omit', expected: NaN },
+  { missing: 'zero', expected: 0 },
 ] as const)(
-  'one-base features honor $aggregation/$missing before zero filtering',
-  async ({ aggregation, missing, expected }) => {
+  'one-base features honor $missing before zero filtering',
+  async ({ missing, expected }) => {
     const reader = open()
     const region = { chromosome: 'chr1', start: 7, end: 8 }
-    const options = { tracks: ['signal'], aggregation, missing }
+    const options = { tracks: ['signal'], missing }
     try {
       const bins = await reader.getBins('chr1', 7, 8, {
         ...options,
@@ -81,7 +78,7 @@ test.each(['omit', 'propagate'] as const)(
             missing,
             requireSummaries: true,
           }),
-        ).rejects.toThrow("Required summaries need missing: 'zero'")
+        ).rejects.toThrow('Required summaries are unavailable')
       }
       expect(read).not.toHaveBeenCalled()
     } finally {

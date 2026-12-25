@@ -117,22 +117,47 @@ satisfied. Remote reads can report progress within one HTTP range. Index reads
 and summary queries have no percentage.
 
 ```ts
-const features = await fw.getFeatures('chr1', 100, 200, {
-  tracks: ['atac'],
-  basesPerSpan: 10,
-  aggregation: 'mean',
-  missing: 'omit',
+const indexed = new FigWig({
+  url: 'https://example.org/signals.fw',
+  fwiUrl: 'https://example.org/signals.fw.fwi',
 })
-// features[0]: { track: 'atac', trackIndex: 0, start: 100, end: 110, score: ... }
+const features = await indexed.getFeatures('chr1', 100, 2_000_000, {
+  tracks: ['atac'],
+  basesPerSpan: 2000,
+})
+await indexed.close()
 ```
 
-Features are objects ordered by selected track, then coordinate. `basesPerSpan`
-defaults to 1, preserving raw values including negative zero; larger spans use
-the binning API below. Missing policies apply at every span, and
-`includeZeros: false` filters zeros afterward; the default keeps them.
-Remaining NaNs are included.
-The default limit is one million potential records per batch, checked before
-reading data. Use numeric APIs or larger spans for larger requests.
+Features are ordered by selected track, then coordinate. Each has `track`,
+`trackIndex`, `start`, `end` and `score`. With no resolution hint, each base
+retains its native value. For display, pass either `basesPerSpan` (bases per
+pixel) or `scale` (pixels per base), a positive number. Both feature methods
+choose the coarsest compatible stored width up to twice the bases per pixel
+across the entire selection. A summary feature has `summary: true` and spans
+the whole overlapping chromosome-aligned bin, clipped at the chromosome end.
+Without a suitable level the reader returns individual bases. Set
+`requireSummaries: true` to forbid this fallback. The default limit of one
+million potential features per batch applies before zero filtering.
+
+Generate an optional [view index](https://github.com/jmschrei/figwig/blob/v0.4.0/docs/view_index.rst)
+with `figwig view-index signals.fw` (Python 0.4.0, position order, up to 64 tracks
+per group). Supply `fwiUrl` or `fwiFilehandle` to enable it. No index is probed
+by default. A stale header or unsupported version falls back to the file.
+Read errors and corruption of recognized indexes reject the query. The reader
+closes both handles. Raw reads always use the original file's integrity checks.
+
+View bins have approximate scores and `minScore` / `maxScore` in display
+precision. Pages without stored minima use zero as their lower baseline.
+The default mean omits NaNs using exact valid counts, including implicit zeros.
+All-missing bins have NaN scores and extrema. `missing: 'propagate'` gives NaN
+if any base is missing. `missing: 'zero'` fills NaNs with zero and also permits
+embedded summaries, which have no extrema. View bins win ties.
+`includeZeros: false` filters zero scores after applying the missing policy.
+
+**Migrating from 0.4** — `basesPerSpan` is now a resolution hint. Move
+fixed-width queries, `aggregation` and `useSummaries` to `getBins()` or
+`getBinsMulti()` with `binSize`. Set `missing: 'propagate'` to retain the
+previous feature NaN policy.
 
 ## Binned values and missing data
 
@@ -183,7 +208,7 @@ const coarse = await fw.getBins('chr1', 0, 1_048_576, {
 console.log(coarse.source) // 'summary' when aligned and available; otherwise 'values'
 ```
 
-This reader requires `missing: 'zero'` for all summary use, even sums. Tile-aligned
+The bin API requires `missing: 'zero'` for all summary use, even sums. Tile-aligned
 requests use the coarsest compatible zoom per group; unaligned requests or
 unavailable summaries fall back to raw data. Tile sums are rounded to float32,
 and float64 zoom sums accumulate those rounded values. Summaries have no
@@ -193,8 +218,7 @@ valid-base counts and may differ from full-resolution results. See
 Set `requireSummaries: true` to forbid raw-data fallback across the entire batch.
 It implies summary use without needing `useSummaries: true`, and rejects
 incompatible missing policies, unaligned bins or unavailable summaries. Metadata
-and summary reads may still occur. This applies to bin and feature queries,
-including `basesPerSpan: 1`.
+and summary reads may still occur.
 
 ## Tile summaries and zooms
 
@@ -301,8 +325,8 @@ across arbitrary numbers of concurrent queries. Diagnostics from
 `getDiagnostics()` report reads, index/data bytes, chunk hits/fetches/inflates,
 timings, and estimated cache bytes. `resetDiagnostics()` resets counters.
 `summaryBytes` and `summaryIndexBytes` count requested compressed payload and
-restart-directory/source-header bytes, excluding coalescing gaps;
-`summaryInflatedBytes` counts decoded summary bytes on cache misses. Total
+restart-directory/source-header and view header/directory bytes, excluding coalescing gaps;
+`summaryInflatedBytes` counts decoded summary bytes on cache misses (including expanded view arrays). Total
 filehandle traffic remains `indexBytes + dataBytes`, including fetched gaps.
 
 ## Format support and limits

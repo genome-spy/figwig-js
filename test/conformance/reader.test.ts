@@ -328,7 +328,7 @@ describe('independent upstream conformance oracle', () => {
     expect(omit.source).toBe('values')
   })
 
-  test('features reuse typed queries and preserve track identity and partial spans', async () => {
+  test('features fall back to individual bases and preserve track identity', async () => {
     const reader = new FigWig({
       filehandle: new LocalFile(fixturePath('zlib')),
     })
@@ -339,7 +339,6 @@ describe('independent upstream conformance oracle', () => {
     const options = {
       tracks: ['ones', 'wide'],
       basesPerSpan: 5,
-      aggregation: 'sum' as const,
     }
     const batches = await reader.getFeaturesMulti(regions, options)
     for (let index = 0; index < regions.length; index++) {
@@ -353,21 +352,23 @@ describe('independent upstream conformance oracle', () => {
       expect(batches[index]).toEqual(independent)
       for (const track of options.tracks) {
         const rows = independent.filter((row) => row.track === track)
-        expect(rows.map((row) => [row.start, row.end])).toEqual([
-          [region.start, region.start + 5],
-          [region.start + 5, region.start + 10],
-          [region.start + 10, region.end],
-        ])
-        for (const row of rows) {
-          const expected = expectedValues(
-            'toy',
-            region.chromosome,
-            track,
-            row.start,
-            row.end,
-          ).reduce((sum, value) => sum + value, 0)
-          expect(row.score).toBe(expected)
-        }
+        expect(rows.map((row) => row.score)).toEqual(
+          Array.from(
+            expectedValues(
+              'toy',
+              region.chromosome,
+              track,
+              region.start,
+              region.end,
+            ),
+          ),
+        )
+        expect(
+          rows.every(
+            (row, i) =>
+              row.start === region.start + i && row.end === row.start + 1,
+          ),
+        ).toBe(true)
       }
     }
   })
