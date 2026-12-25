@@ -1,5 +1,64 @@
 # @genome-spy/figwig
 
+## 0.5.0
+
+### Breaking changes and migration from 0.4.x
+
+**Rename `chromosome` to `refName`.** Update every region passed to a `*Multi()` method, including objects typed as `Region`. Read `result.refName` in `ValuesResult` and `BinsResult`, including single-region results. Positional calls such as `fw.getValues('chr1', 0, 100)` and `header.chromosomes` are unchanged.
+
+```ts
+// 0.4
+const [oldResult] = await fw.getValuesMulti([
+  { chromosome: 'chr1', start: 0, end: 100 },
+])
+console.log(oldResult.chromosome)
+
+// 0.5
+const [result] = await fw.getValuesMulti([
+  { refName: 'chr1', start: 0, end: 100 },
+])
+console.log(result.refName)
+```
+
+**Choose between fixed bins and display features.** In `getFeatures()` and `getFeaturesMulti()`, `basesPerSpan` now specifies bases per pixel. The reader selects the coarsest compatible stored width up to twice that resolution. Summary intervals align to the chromosome and may extend beyond the query. Without a compatible summary the reader returns individual bases, which can exceed `maxFeatures`.
+
+- **For fixed intervals or sums**, switch to `getBins()` or `getBinsMulti()` and rename `basesPerSpan` to `binSize`. Move `aggregation` and `useSummaries` to these methods. Remove both keys from feature options, even if set to `undefined`. TypeScript no longer accepts them and JavaScript calls containing them throw.
+- **For display**, keep the feature methods and pass either `basesPerSpan` or `scale` (pixels per base). Omit both for per-base values. Feature summaries are means. Set `requireSummaries: true` together with a compatible resolution hint to reject raw fallback. Embedded summaries require `missing: 'zero'`.
+- **For previous NaN behavior**, pass `missing: 'propagate'` to feature methods. The new default, `'omit'`, excludes NaNs from means. The bin methods still default to `'propagate'`.
+
+```ts
+// 0.4 — fixed 100-base sums
+const features = await fw.getFeatures('chr1', 50, 1050, {
+  basesPerSpan: 100,
+  aggregation: 'sum',
+})
+
+// 0.5 — the same sums, with one values array per track
+const bins = await fw.getBins('chr1', 50, 1050, {
+  binSize: 100,
+  aggregation: 'sum',
+})
+for (const { track, values } of bins.tracks) {
+  for (let i = 0; i < values.length; i++) {
+    console.log(track.name, bins.starts[i], bins.ends[i], values[i])
+  }
+}
+```
+
+If you previously used `includeZeros: false`, skip zero values in the bin loop. When migrating `getFeaturesMulti()`, iterate over the `BinsResult` returned for each region.
+
+**Update exhaustive TypeScript checks.** Add a `'view'` branch alongside `'values'` and `'summary'` in switches on `BinsResult.source`. Only bin queries that opt into `summarySource: 'view'` can return this new source.
+
+**Check custom filehandles.** The constructor now rejects malformed handles immediately. Supply a `generic-filehandle2` handle or implement `read`, `stat` and `close`. Omit unused source options instead of passing empty strings or null handles.
+
+### New capabilities
+
+- Open local files in Node.js with `new FigWig({ path })`. Optionally supply a FigWig view index via `fwiPath`, `fwiUrl` or `fwiFilehandle`. No sidecar is opened automatically.
+- Discover native view widths with `getViewLevels()`. Use `summarySource: 'view'` with a native `binSize` for missing-aware bins and display extrema.
+- Read columnar features with `getFeaturesAsArrays()` and `getFeaturesAsArraysMulti()`, including track indices and multi-region offsets.
+- Discover references with `getSequenceNames()`, `getSequenceSizes()` and `getSequenceSize(name)`.
+- Estimate stored payload bytes with `getRegionByteSize()` or `getRegionByteSizeMulti()`. Overlapping regions count shared blocks once.
+
 ## 0.4.0
 
 ### Minor Changes
