@@ -83,6 +83,12 @@ const tracks = await fw.getTracks()
 const selected = await fw.selectTracks({ assay: 'ATAC-seq', biosample: 'K562' })
 ```
 
+For sequence discovery, `getSequenceNames()` returns names in file order,
+`getSequenceSizes()` returns a name-to-length object, and
+`getSequenceSize(name)` returns a length or `undefined` for an unknown name.
+All three use cached header metadata, accept an optional `{ signal }` and
+return caller-owned results. Region queries still reject unknown names.
+
 Each track has `index`, `name`, `dtype`, `group`, `metadata` (its original JSON
 record, including custom attributes), and `statistics`. Metadata is cached and
 deeply frozen. Track statistics follow the format: `nonzero`, `min`, and `max`

@@ -457,6 +457,34 @@ export class FigWig {
       options.signal,
     )
   }
+  async getSequenceNames(
+    options: { signal?: AbortSignal } = {},
+  ): Promise<string[]> {
+    const { chromosomes } = await this.getHeader(options)
+    return this.completed(
+      chromosomes.map((chr) => chr.name),
+      options.signal,
+    )
+  }
+  async getSequenceSizes(
+    options: { signal?: AbortSignal } = {},
+  ): Promise<Record<string, number>> {
+    const { chromosomes } = await this.getHeader(options)
+    return this.completed(
+      Object.fromEntries(chromosomes.map((chr) => [chr.name, chr.length])),
+      options.signal,
+    )
+  }
+  async getSequenceSize(
+    seqName: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<number | undefined> {
+    const { chromosomes } = await this.getHeader(options)
+    return this.completed(
+      chromosomes.find((chr) => chr.name === seqName)?.length,
+      options.signal,
+    )
+  }
   async getTracks(
     options: { signal?: AbortSignal } = {},
   ): Promise<readonly Track[]> {
