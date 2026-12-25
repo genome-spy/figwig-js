@@ -18,6 +18,11 @@ import zlib
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+if __name__ == '__main__' and sys.argv[1:2] == ['--view-upstream']:
+    subprocess.run([sys.executable, str(Path(__file__).with_name('generate-view-fixtures.py')),
+                    *sys.argv[2:]], check=True)
+    raise SystemExit(0)
+
 # Keep one canonical entry point for independently generated expectations. The
 # writer is a different pinned snapshot than the nine v1 fixtures.
 if __name__ == '__main__' and any(
