@@ -111,3 +111,30 @@ a clean upstream checkout at that revision, run
 uv sync --project "$UPSTREAM" --frozen --python 3.12 --no-dev
 "$UPSTREAM/.venv/bin/python" scripts/generate-fixtures.py --view-upstream "$UPSTREAM"
 ```
+
+The same command regenerates the sparse view matrix and `view-sparse.json`.
+Keep the original v1 and regional summary oracles at their separate pins.
+
+| File pair (.fw and .fw.fwi) | Seed | Tile size | Finest view width | Compression |
+| --------------------------- | ---: | --------: | ----------------: | ----------- |
+| `view-sparse-1024`          |  301 |        16 |             1,024 | zlib        |
+| `view-sparse-2048`          |  302 |        32 |             2,048 | none        |
+| `view-sparse-4096`          |  303 |     4,096 |             4,096 | zlib        |
+
+Each file mixes uint32, int16, float32 and float64 signals in two groups.
+On the long chromosome each track has a different set of populated positions.
+The chromosome crosses a fine page boundary and ends in a partial bin. A short chromosome includes an all-NaN track and a negative-only track.
+A third chromosome is unwritten.
+
+The generator compares every raw base with the writer inputs, Python's
+`FigWigReader(verify=True)` and the upstream view reference reader. For all
+three levels it independently reduces the raw bases with NumPy. Counts must
+match exactly. Sums, maxima and negative minima use the upstream display
+tolerance (relative 2⁻⁸, absolute 10⁻⁹) because the index rounds values
+and can omit nonnegative minima.
+
+The JSON records file hashes, sparse raw positions and values, and per-level
+bins keyed by chromosome-relative bin number. Each stored tuple contains the
+sum, valid count, minimum and maximum. Omitted bins contain only valid zeros.
+`npm test -- test/conformance/view.test.ts` checks the committed data offline,
+including seeded regional queries against those same Python expectations.
