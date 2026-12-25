@@ -71,8 +71,8 @@ test.each(['zlib', 'tracks_zlib'])(
         })),
       )
       const regions = [
-          { chromosome: 'chr1', start: 0, end: 128 },
-          { chromosome: 'chr1', start: 128, end: 256 },
+          { refName: 'chr1', start: 0, end: 128 },
+          { refName: 'chr1', start: 128, end: 256 },
         ],
         bins = await reader.getBinsMulti(regions, {
           tracks: [track.name],

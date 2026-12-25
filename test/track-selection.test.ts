@@ -60,8 +60,8 @@ test('mixed reordered selections retain group slots when metadata members are no
     expect(index('random2') - index('random')).toBeGreaterThan(1)
     const names = ['signal', 'random2', 'wide', 'random', 'runs2', 'runs']
     const regions = [
-      { chromosome: 'chr1', start: 0, end: 160 },
-      { chromosome: 'chr2', start: 10, end: 80 },
+      { refName: 'chr1', start: 0, end: 160 },
+      { refName: 'chr2', start: 10, end: 80 },
     ]
     const results = await reader.getValuesMulti(regions, {
       tracks: [
@@ -79,7 +79,7 @@ test('mixed reordered selections retain group slots when metadata members are no
         expect([...values]).toEqual([
           ...expectedValues(
             'toy',
-            result.chromosome,
+            result.refName,
             track.name,
             result.start,
             result.end,

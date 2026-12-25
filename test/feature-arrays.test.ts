@@ -4,10 +4,10 @@ import { FigWig, type FeatureOptions } from '../src/index.js'
 
 const path = 'test/fixtures/view.fw'
 const regions = [
-  { chromosome: 'chr1', start: 1023, end: 1026 },
-  { chromosome: 'chr1', start: 1, end: 1 },
-  { chromosome: 'empty', start: 0, end: 2 },
-  { chromosome: 'chr1', start: 1024, end: 1025 },
+  { refName: 'chr1', start: 1023, end: 1026 },
+  { refName: 'chr1', start: 1, end: 1 },
+  { refName: 'empty', start: 0, end: 2 },
+  { refName: 'chr1', start: 1024, end: 1025 },
 ]
 const cases: FeatureOptions[] = [
   {},

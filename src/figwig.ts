@@ -489,8 +489,10 @@ export class FigWig {
     })
   }
   private region(header: Header, region: Region) {
-    const chr = header.chromosomes.find((c) => c.name === region.chromosome)
-    if (!chr) throw new RangeError(`Unknown chromosome: ${region.chromosome}`)
+    if (typeof region.refName !== 'string')
+      throw new TypeError('Expected a region with a string refName')
+    const chr = header.chromosomes.find((c) => c.name === region.refName)
+    if (!chr) throw new RangeError(`Unknown chromosome: ${region.refName}`)
     if (
       !Number.isSafeInteger(region.start) ||
       !Number.isSafeInteger(region.end) ||
@@ -499,7 +501,7 @@ export class FigWig {
       region.end > chr.length
     )
       throw new RangeError(
-        `Invalid interval ${region.chromosome}:${region.start}-${region.end}; chromosome length ${chr.length}`,
+        `Invalid interval ${region.refName}:${region.start}-${region.end}; chromosome length ${chr.length}`,
       )
     return chr
   }
@@ -508,13 +510,13 @@ export class FigWig {
       throw new RangeError('Requested output exceeds maxOutputBytes')
   }
   async getValues(
-    chromosome: string,
+    refName: string,
     start: number,
     end: number,
     options: ReadOptions = {},
   ): Promise<ValuesResult> {
     return this.completed(
-      (await this.getValuesMulti([{ chromosome, start, end }], options))[0],
+      (await this.getValuesMulti([{ refName, start, end }], options))[0],
       options.signal,
     )
   }
@@ -1060,13 +1062,13 @@ export class FigWig {
     )
   }
   async getBins(
-    chromosome: string,
+    refName: string,
     start: number,
     end: number,
     options: BinOptions,
   ): Promise<BinsResult> {
     return this.completed(
-      (await this.getBinsMulti([{ chromosome, start, end }], options))[0],
+      (await this.getBinsMulti([{ refName, start, end }], options))[0],
       options.signal,
     )
   }
@@ -1177,7 +1179,7 @@ export class FigWig {
         aborted(options.signal)
         const region = regions[i]
         throw new RangeError(
-          `Required summaries are unavailable or bins are not tile-aligned for ${region.chromosome}:${region.start}-${region.end}`,
+          `Required summaries are unavailable or bins are not tile-aligned for ${region.refName}:${region.start}-${region.end}`,
         )
       } else fallback.push(i)
     }
@@ -1926,13 +1928,13 @@ export class FigWig {
   }
 
   async getFeatures(
-    chromosome: string,
+    refName: string,
     start: number,
     end: number,
     options: FeatureOptions = {},
   ): Promise<Feature[]> {
     return this.completed(
-      (await this.getFeaturesMulti([{ chromosome, start, end }], options))[0],
+      (await this.getFeaturesMulti([{ refName, start, end }], options))[0],
       options.signal,
     )
   }
@@ -1974,13 +1976,13 @@ export class FigWig {
     )
   }
   async getFeaturesAsArrays(
-    chromosome: string,
+    refName: string,
     start: number,
     end: number,
     options: FeatureOptions = {},
   ): Promise<FeatureArrays> {
     const data = await this.featureData(
-      [{ chromosome, start, end }],
+      [{ refName, start, end }],
       options,
       'arrays',
     )

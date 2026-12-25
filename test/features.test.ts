@@ -20,7 +20,7 @@ test.each([
   'one-base features honor $missing before zero filtering',
   async ({ missing, expected }) => {
     const reader = open()
-    const region = { chromosome: 'chr1', start: 7, end: 8 }
+    const region = { refName: 'chr1', start: 7, end: 8 }
     const options = { tracks: ['signal'], missing }
     try {
       const bins = await reader.getBins('chr1', 7, 8, {

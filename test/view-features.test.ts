@@ -18,10 +18,10 @@ test('view zoom boundaries, clipped ends, overlap and track order', async () => 
   try {
     const [a, b, c, d] = await fw.getFeaturesMulti(
       [
-        { chromosome: 'chr1', start: 1023, end: 1025 },
-        { chromosome: 'chr1', start: 1024, end: 1025 },
-        { chromosome: 'chr1', start: 2 ** 20 - 1, end: 2 ** 20 + 1 },
-        { chromosome: 'chr1', start: 1, end: 1 },
+        { refName: 'chr1', start: 1023, end: 1025 },
+        { refName: 'chr1', start: 1024, end: 1025 },
+        { refName: 'chr1', start: 2 ** 20 - 1, end: 2 ** 20 + 1 },
+        { refName: 'chr1', start: 1, end: 1 },
       ],
       { ...opts, tracks: ['z', 'x'] },
     )
@@ -141,8 +141,8 @@ test('sidecar is lazy and both handles close once even after failure', async () 
 test('embedded summaries accept empty unaligned regions and require zero filling', async () => {
   const fw = new FigWig({ filehandle: new LocalFile(path) })
   const regions = [
-    { chromosome: 'chr1', start: 1, end: 1 },
-    { chromosome: 'chr1', start: 1, end: 2 },
+    { refName: 'chr1', start: 1, end: 1 },
+    { refName: 'chr1', start: 1, end: 2 },
   ]
   const options = { ...opts, basesPerSpan: 8192 }
   try {
