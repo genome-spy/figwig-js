@@ -159,3 +159,26 @@ cache weights are not RSS. The link model excludes TCP loss, connection setup,
 HTTP/2 scheduling and proxy caches. Warm whole-level caches can make an ordinary
 file's subsequent distant pan cheaper; compare total navigation work as well as
 the initial cold query.
+
+## View-index browser comparison
+
+Run `npx tsx benchmarks/scripts/view-index.ts` from the repository root with
+Chromium installed and the `v0.4.0` tag available. This bundles the committed
+`HEAD` and tagged reader sources against the same installed dependencies. It
+writes per-query timings, diagnostics, fixture hashes and environment details
+to ignored `benchmarks/results/view-index.json`.
+
+Five paired trials alternate reader order. Each starts a new Chromium page
+and reader for one or three tracks on the [pinned view fixture](../test/fixtures/README.md#view-index).
+Cold, repeat, pan, zoom, whole-chromosome and page-boundary queries share
+the reader within a trial. Elapsed time covers the feature call, including lazy initialization
+on the first request. The localhost server simulates 10 ms response latency
+and 50 Mbit/s shared bandwidth. Diagnostics count filehandle reads and bytes,
+including coalescing gaps. The fixture has two short populated stretches on
+a mostly empty 1 Mb chromosome. It exercises page boundaries and cache reuse
+without modeling a genome-wide deployment.
+
+Both readers return the same intervals and track order. The baseline uses
+exact-width, omission-aware aggregation from raw data. The indexed reader
+uses approximate view means with extrema. This compares visualization tasks
+with different numerical precision.
