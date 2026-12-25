@@ -141,7 +141,7 @@ describe('required summaries', () => {
         missing: 'zero',
         requireSummaries: true,
       }),
-    ).rejects.toThrow(/Required summaries.*tile-aligned/)
+    ).rejects.toThrow(/Required summaries.*unavailable/)
     expect(reader.getDiagnostics()).toMatchObject({
       dataBytes: 0,
       chunksFetched: 0,

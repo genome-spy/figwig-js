@@ -1,3 +1,17 @@
+import {
+  alignedRegion,
+  copyViewBins,
+  resolution,
+  type FeatureRegion,
+} from './features.js'
+import {
+  pageBins,
+  parseViewDirectory,
+  parseViewHead,
+  parseViewPage,
+  viewHeadSize,
+  type ViewIndex,
+} from './format/view-index.js'
 import { RemoteFile } from 'generic-filehandle2'
 import type { GenericFilehandle, ProgressCallback } from 'generic-filehandle2'
 import { SharedReadCache } from '@gmod/shared-read-cache'
@@ -144,7 +158,9 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 /** Immutable-file, read-only Figwig v1 random-access reader. */
 export class FigWig {
   readonly filehandle: GenericFilehandle
-  private readonly options: Required<Omit<FigWigOptions, 'filehandle' | 'url'>>
+  private readonly options: Required<
+    Omit<FigWigOptions, 'filehandle' | 'url' | 'fwiUrl' | 'fwiFilehandle'>
+  >
   private readonly queue: ReadQueue
   private readonly metadata: SharedReadCache<string, MetadataState>
   private readonly groups: SharedReadCache<number, RawIndex>
@@ -153,6 +169,8 @@ export class FigWig {
     string,
     Summary | SummaryCatalog | GroupHeader | RestartCached
   >
+  private readonly fwi?: GenericFilehandle
+  private readonly viewReads?: RangeReads
   private readonly reads: RangeReads
   private readonly indexReads: RangeReads
   private readonly lifetime = new AbortController()
@@ -164,6 +182,13 @@ export class FigWig {
     if (Number(!!options.filehandle) + Number(!!options.url) !== 1)
       throw new TypeError('Provide exactly one of filehandle or url')
     this.filehandle = options.filehandle ?? new RemoteFile(options.url!)
+    if (options.fwiUrl !== undefined && options.fwiFilehandle !== undefined)
+      throw new TypeError('Provide only one of fwiUrl or fwiFilehandle')
+    this.fwi =
+      options.fwiFilehandle ??
+      (options.fwiUrl !== undefined
+        ? new RemoteFile(options.fwiUrl)
+        : undefined)
     this.options = {
       verify: options.verify ?? true,
       maxOutputBytes: limit(
@@ -242,6 +267,22 @@ export class FigWig {
         return size <= this.options.summaryCacheBytes ? size : NaN
       },
     })
+    if (this.fwi)
+      this.viewReads = new RangeReads(
+        async (offset, size, signal) => {
+          const bytes = await this.read(
+            offset,
+            size,
+            'indexBytes',
+            signal,
+            undefined,
+            this.fwi,
+          )
+          return bytes
+        },
+        this.options.coalesceGap,
+        Math.min(this.options.maxCoalescedBytes, this.options.maxReadBytes),
+      )
     this.indexReads = new RangeReads(
       (offset, size, signal) => this.read(offset, size, 'indexBytes', signal),
       this.options.coalesceGap,
@@ -275,10 +316,11 @@ export class FigWig {
     category: 'indexBytes' | 'dataBytes',
     signal?: AbortSignal,
     onProgress?: ProgressCallback,
+    handle = this.filehandle,
   ) {
     signal = this.signal(signal)
     const result = await readExact(
-      this.filehandle,
+      handle,
       this.queue,
       offset,
       size,
@@ -1532,6 +1574,285 @@ export class FigWig {
       throw error
     }
   }
+  private async viewEntry<T>(
+    key: string,
+    signal: AbortSignal,
+    fill: (signal: AbortSignal) => Promise<{ value: T; cacheBytes: number }>,
+  ) {
+    const entry = (await this.summaries.get('view:' + key, signal, fill)) as {
+      value: T
+      cacheBytes: number
+    }
+    aborted(signal)
+    return entry.value
+  }
+  private async viewIndex(state: MetadataState, signal: AbortSignal) {
+    if (!this.viewReads || state.fixed.flags) return
+    return this.viewEntry('head', signal, async (shared) => {
+      const prefix = await this.viewReads!.get({ offset: 0, size: 64 }, shared)
+      this.metrics.summaryIndexBytes += prefix.length
+      const size = viewHeadSize(prefix)
+      if (!size) return { value: undefined, cacheBytes: 64 }
+      check(
+        size <= this.options.maxReadBytes,
+        'view header exceeds maxReadBytes',
+      )
+      const rest = await this.viewReads!.get(
+        { offset: 64, size: size - 64 },
+        shared,
+      )
+      this.metrics.summaryIndexBytes += rest.length
+      const bytes = new Uint8Array(size)
+      bytes.set(prefix)
+      bytes.set(rest, 64)
+      const value = parseViewHead(bytes, state, this.options.maxInflatedBytes)
+      return {
+        value,
+        cacheBytes: 256 + state.fixed.nChroms * 24 + state.fixed.nGroups * 128,
+      }
+    })
+  }
+  private viewPage(
+    group: number,
+    id: number,
+    offsets: Float64Array,
+    tracks: number,
+    length: number,
+    width: number,
+    tile: number | undefined,
+    signal: AbortSignal,
+  ) {
+    return this.viewEntry(
+      'page:' + group + ':' + id,
+      signal,
+      async (shared) => {
+        const offset = offsets[id],
+          size = offsets[id + 1] - offset
+        const bytes = await this.viewReads!.get({ offset, size }, shared)
+        const value = parseViewPage(
+          bytes,
+          tracks,
+          length,
+          width,
+          tile,
+          this.options.maxInflatedBytes,
+        )
+        const cacheBytes =
+          value.sums.byteLength * 2 +
+          (value.minima?.byteLength ?? 0) +
+          (value.counts?.byteLength ?? 0)
+        this.metrics.summaryBytes += size
+        this.metrics.summaryInflatedBytes += cacheBytes
+        return { value, cacheBytes: cacheBytes + 256 }
+      },
+    )
+  }
+  private async viewBins(
+    state: MetadataState,
+    view: ViewIndex,
+    width: number,
+    regions: readonly Region[],
+    tracks: Track[],
+    signal: AbortSignal,
+    missing: MissingPolicy,
+  ) {
+    const level = view.widths.indexOf(width),
+      span = width * pageBins,
+      limit = this.options.maxInflatedBytes
+    const results = regions.map((r) => {
+      const n = Math.ceil((r.end - r.start) / width)
+      return {
+        ...r,
+        tracks: tracks.map((track) => ({
+          track,
+          values: new Float64Array(n),
+          minima: new Float32Array(n),
+          maxima: new Float32Array(n),
+        })),
+      }
+    })
+    // A page may serve overlapping regions. Queue neighboring pages together.
+    const pages = new Map<
+      number,
+      { start: number; length: number; targets: FeatureRegion[] }
+    >()
+    for (const result of results) {
+      if (result.start === result.end) continue
+      const chr = this.region(state.header, result)
+      for (
+        let p = Math.floor(result.start / span);
+        p * span < result.end;
+        p++
+      ) {
+        const id = view.first[level][chr.id] + p
+        const page = pages.get(id) ?? {
+          start: p * span,
+          length: Math.min(span, chr.length - p * span),
+          targets: [] as FeatureRegion[],
+        }
+        page.targets.push(result)
+        pages.set(id, page)
+      }
+    }
+
+    const groups = new Map<number, number[]>()
+    tracks.forEach(({ group }, i) => {
+      const indices = groups.get(group) ?? []
+      indices.push(i)
+      groups.set(group, indices)
+    })
+    const pending = groups.entries()
+    const controller = new AbortController()
+    signal = AbortSignal.any([signal, controller.signal])
+    const worker = async () => {
+      for (const [group, indices] of pending) {
+        aborted(signal)
+        const g = view.groups[group]
+        const offsets = await this.viewEntry(
+          'dir:' + group,
+          signal,
+          async (shared) => {
+            const bytes = await this.viewReads!.get(g, shared)
+            this.metrics.summaryIndexBytes += bytes.length
+            const value = parseViewDirectory(bytes, g, limit)
+            return { value, cacheBytes: value.byteLength + 64 }
+          },
+        )
+        const requests = [...pages].filter(
+          ([id]) => offsets[id] !== offsets[id + 1],
+        )
+        for (let i = 0; i < requests.length; i += 4) {
+          await Promise.all(
+            requests
+              .slice(i, i + 4)
+              .map(async ([id, { start, length, targets }]) => {
+                const page = await this.viewPage(
+                  group,
+                  id,
+                  offsets,
+                  g.tracks,
+                  length,
+                  width,
+                  level === 0 ? state.fixed.tile : undefined,
+                  signal,
+                )
+                for (const result of targets)
+                  copyViewBins(
+                    result,
+                    indices,
+                    state.trackSlots,
+                    page,
+                    start,
+                    width,
+                    missing,
+                  )
+              }),
+          )
+        }
+      }
+    }
+    try {
+      await Promise.all(
+        Array.from(
+          {
+            length: Math.min(
+              groups.size,
+              6,
+              this.options.maxConcurrentRequests,
+            ),
+          },
+          worker,
+        ),
+      )
+    } catch (error) {
+      controller.abort(error)
+      throw error
+    }
+    return results
+  }
+
+  private async featureData(
+    regions: readonly Region[],
+    options: FeatureOptions,
+  ) {
+    const signal = this.signal(options.signal)
+    const maxWidth = resolution(options),
+      { missing = 'omit' } = options
+    if (
+      options.requireSummaries &&
+      missing !== 'zero' &&
+      (!this.fwi || maxWidth < 1024)
+    )
+      throw new RangeError(
+        'Required summaries are unavailable for this resolution and missing policy',
+      )
+    const state = await this.state(signal)
+    aborted(signal)
+    const tracks = this.select(state.header, options.tracks)
+    const chromosomes = regions.map((r) => this.region(state.header, r))
+    const active = tracks.length && regions.some((r) => r.start !== r.end)
+    const view =
+      active && maxWidth >= 1024
+        ? await this.viewIndex(state, signal)
+        : undefined
+    let width = view?.widths.filter((w) => w <= maxWidth).at(-1) ?? 1
+    if (active && missing === 'zero' && maxWidth >= state.fixed.tile) {
+      const groups = [...new Set(tracks.map((t) => t.group))]
+      const catalogs = await Promise.all(
+        groups.map((group) => this.summaryCatalog(group, state, signal)),
+      )
+      for (const [k, ref] of catalogs[0].levels.entries()) {
+        const w = state.fixed.tile * ref.factor
+        if (
+          w > width &&
+          w <= maxWidth &&
+          catalogs.every((c) => c.levels[k]?.size)
+        )
+          width = w
+      }
+    }
+    aborted(signal)
+    if (options.requireSummaries && width === 1 && active)
+      throw new RangeError(
+        'Required summaries are unavailable for this resolution and missing policy',
+      )
+    const aligned = regions.map((r, i) =>
+      alignedRegion(r, width, chromosomes[i].length),
+    )
+    const potential = aligned.reduce(
+      (n, r) => n + Math.ceil((r.end - r.start) / width) * tracks.length,
+      0,
+    )
+    if (potential > this.options.maxFeatures)
+      throw new RangeError(
+        'Requested features exceed maxFeatures; use getBins or a coarser resolution',
+      )
+    const read = { ...options, signal }
+    let results: FeatureRegion[]
+    if (width === 1) results = await this.getValuesMulti(aligned, read)
+    else if (view?.widths.includes(width)) {
+      this.output(potential * 16)
+      results = await this.viewBins(
+        state,
+        view,
+        width,
+        aligned,
+        tracks,
+        signal,
+        missing,
+      )
+    } else {
+      results = await this.getBinsMulti(aligned, {
+        ...read,
+        binSize: width,
+        requireSummaries: true,
+        missing: 'zero',
+      })
+    }
+    aborted(signal)
+    return { results, width }
+  }
+
   async getFeatures(
     chromosome: string,
     start: number,
@@ -1547,53 +1868,40 @@ export class FigWig {
     regions: readonly Region[],
     options: FeatureOptions = {},
   ): Promise<Feature[][]> {
-    options = { ...options, signal: this.signal(options.signal) }
-    const span = options.basesPerSpan ?? 1
-    const { aggregation = 'mean', missing = 'propagate' } = options
-    if (!Number.isSafeInteger(span) || span < 1)
-      throw new RangeError('Invalid basesPerSpan')
-    if (!validAggregationOptions(aggregation, missing))
-      throw new RangeError('Invalid aggregation or missing policy')
-    if (options.requireSummaries && missing !== 'zero')
-      throw new RangeError("Required summaries need missing: 'zero'")
-    const state = await this.state(options.signal)
-    aborted(options.signal)
-    const tracks = this.select(state.header, options.tracks)
-    regions.forEach((r) => this.region(state.header, r))
-    const potential = regions.reduce(
-      (n, r) => n + Math.ceil((r.end - r.start) / span) * tracks.length,
-      0,
-    )
-    if (potential > this.options.maxFeatures)
-      throw new RangeError(
-        'Requested features exceed maxFeatures; use typed arrays or a larger basesPerSpan',
-      )
-    const raw = span === 1 && !options.requireSummaries
-    const values = raw
-      ? await this.getValuesMulti(regions, options)
-      : await this.getBinsMulti(regions, { ...options, binSize: span })
-    aborted(options.signal)
-    // Binned results already applied the policy; their NaNs may be arithmetic.
-    const zeroMissing =
-      raw &&
-      (missing === 'zero' || (missing === 'omit' && aggregation === 'sum'))
-    return values.map((result) => {
-      const features: Feature[] = []
-      for (const t of result.tracks)
-        for (let i = 0; i < t.values.length; i++) {
-          let score = t.values[i]
-          if (zeroMissing && Number.isNaN(score)) score = 0
-          if (options.includeZeros === false && score === 0) continue
-          features.push({
-            track: t.track.name,
-            trackIndex: t.track.index,
-            start: result.start + i * span,
-            end: Math.min(result.end, result.start + (i + 1) * span),
-            score,
-          })
+    const { results, width } = await this.featureData(regions, options)
+    return this.completed(
+      results.map((result) => {
+        const features: Feature[] = []
+        for (const { track, values, minima, maxima } of result.tracks) {
+          for (let i = 0; i < values.length; i++) {
+            let score = values[i]
+            if (
+              width === 1 &&
+              options.missing === 'zero' &&
+              Number.isNaN(score)
+            )
+              score = 0
+            if (options.includeZeros === false && score === 0) continue
+            const start = result.start + i * width
+            const feature: Feature = {
+              track: track.name,
+              trackIndex: track.index,
+              start,
+              end: Math.min(start + width, result.end),
+              score,
+            }
+            if (width > 1) feature.summary = true
+            if (minima && maxima) {
+              feature.minScore = minima[i]
+              feature.maxScore = maxima[i]
+            }
+            features.push(feature)
+          }
         }
-      return features
-    })
+        return features
+      }),
+      options.signal,
+    )
   }
   getDiagnostics(): Diagnostics {
     return {
@@ -1617,7 +1925,14 @@ export class FigWig {
       // Store the promise before abort events run: a listener may call close()
       // again. Deferring the handle call also turns synchronous throws into a
       // single memoized rejection, just like an asynchronous close failure.
-      this.closePromise = Promise.resolve().then(() => this.filehandle.close())
+      this.closePromise = Promise.resolve().then(async () => {
+        const handles = new Set([this.filehandle, this.fwi])
+        const settled = await Promise.allSettled(
+          [...handles].map(async (handle) => handle?.close()),
+        )
+        for (const result of settled)
+          if (result.status === 'rejected') throw result.reason
+      })
       this.lifetime.abort(
         new DOMException('Figwig reader is closed', 'AbortError'),
       )
