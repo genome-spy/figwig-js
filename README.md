@@ -59,6 +59,8 @@ const local = new FigWig({
 
 Choose one of `filehandle`, `url` or `path` and at most one of `fwiFilehandle`,
 `fwiUrl` or `fwiPath`. In browsers, use a URL or a filehandle such as `BlobFile`.
+The constructor checks that each supplied filehandle has `read`, `stat` and
+`close` methods.
 
 ```ts
 import { BlobFile } from 'generic-filehandle2' // browser or Node.js Blob

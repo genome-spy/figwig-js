@@ -61,3 +61,15 @@ test('rejects missing, empty or conflicting sources', () => {
     expect(() => new FigWig(options)).toThrow(TypeError)
   }
 })
+
+test('rejects invalid handles before selecting a primary file or view index', () => {
+  for (const invalid of [false, null, {}, { read() {}, stat() {} }]) {
+    // Exercise invalid input from JavaScript callers.
+    const handle = invalid as unknown as LocalFile
+    expect(() => new FigWig({ path, filehandle: handle })).toThrow(/filehandle/)
+    expect(() => new FigWig({ filehandle: handle })).toThrow(/filehandle/)
+    expect(() => new FigWig({ path, fwiFilehandle: handle })).toThrow(
+      /filehandle/,
+    )
+  }
+})

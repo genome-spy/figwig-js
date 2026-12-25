@@ -116,3 +116,28 @@ test('validation, empty selections, output limits and lifecycle', async () => {
   }
   await expect(fw.getRegionByteSizeMulti([region])).rejects.toThrow(/closed/)
 })
+
+test('embedded estimates include distinct windows on different chromosomes', async () => {
+  const fw = new FigWig({ path: fixturePath('summary_positions') })
+  try {
+    const opts = {
+      tracks: [0],
+      basesPerSpan: 8,
+      missing: 'zero' as const,
+      requireSummaries: true,
+    }
+    const regions = ['chrA', 'chrB'].map((refName) => ({
+      refName,
+      start: 0,
+      end: 595,
+    }))
+    const size = await fw.getRegionByteSizeMulti(regions, opts)
+    expect(size).toBeGreaterThan(
+      await fw.getRegionByteSizeMulti([regions[0]], opts),
+    )
+    await fw.getFeaturesMulti(regions, opts)
+    expect(fw.getDiagnostics().summaryBytes).toBe(size)
+  } finally {
+    await fw.close()
+  }
+})

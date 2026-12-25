@@ -20,6 +20,7 @@ import { SharedReadCache } from '@gmod/shared-read-cache'
 import type {
   BinOptions,
   BinsResult,
+  Chromosome,
   Diagnostics,
   DType,
   Feature,
@@ -140,6 +141,50 @@ interface MissingTile {
   decoded: DecodedChunk
 }
 
+type FeatureSource =
+  | { kind: 'raw' }
+  | { kind: 'view'; view: ViewIndex }
+  | {
+      kind: 'embedded'
+      level: number
+      groups: { group: number; descriptor: SummaryDescriptor }[]
+    }
+
+function summaryLevel(
+  levels: readonly SummaryDescriptor[],
+  tile: number,
+  chr: Chromosome,
+  result: BinsResult,
+) {
+  for (let k = levels.length - 1; k > 0; k--) {
+    const size = tile * levels[k].factor
+    if (
+      result.start % size === 0 &&
+      result.binSize % size === 0 &&
+      (result.end % size === 0 || result.end === chr.length)
+    )
+      return k
+  }
+  return 0
+}
+
+function summaryRange(
+  header: Header,
+  chr: Chromosome,
+  region: Region,
+  factor: number,
+) {
+  const width = header.tileSize * factor
+  let offset = 0
+  for (let i = 0; i < chr.id; i++)
+    offset += Math.ceil(header.chromosomes[i].tileCount / factor)
+  return {
+    offset,
+    lo: offset + region.start / width,
+    hi: offset + Math.ceil(region.end / width),
+  }
+}
+
 interface SummaryCatalog {
   levels: SummaryDescriptor[]
 }
@@ -207,9 +252,26 @@ export class FigWig {
       )
         throw new TypeError('Expected a nonempty path or URL')
     }
-    if ([filehandle, path, url].filter(Boolean).length !== 1)
+    for (const handle of [filehandle, fwiFilehandle]) {
+      if (
+        handle !== undefined &&
+        (typeof handle?.read !== 'function' ||
+          typeof handle.stat !== 'function' ||
+          typeof handle.close !== 'function')
+      )
+        throw new TypeError(
+          'Expected a filehandle with read, stat and close methods',
+        )
+    }
+    if (
+      [filehandle, path, url].filter((source) => source !== undefined)
+        .length !== 1
+    )
       throw new TypeError('Provide exactly one of filehandle, path or url')
-    if ([fwiFilehandle, fwiPath, fwiUrl].filter(Boolean).length > 1)
+    if (
+      [fwiFilehandle, fwiPath, fwiUrl].filter((source) => source !== undefined)
+        .length > 1
+    )
       throw new TypeError(
         'Provide only one of fwiFilehandle, fwiPath or fwiUrl',
       )
@@ -1319,16 +1381,7 @@ export class FigWig {
       ids.map(async (id) => {
         const catalog = await this.summaryCatalog(id, state, options.signal)
         aborted(options.signal)
-        let level = 0
-        for (let k = 1; k < catalog.levels.length; k++) {
-          const size = tile * catalog.levels[k].factor
-          if (
-            result.start % size === 0 &&
-            result.binSize % size === 0 &&
-            (result.end % size === 0 || result.end === chr.length)
-          )
-            level = k
-        }
+        const level = summaryLevel(catalog.levels, tile, chr, result)
         summaries.set(id, await this.getSummary(id, level, options))
       }),
     )
@@ -1337,11 +1390,12 @@ export class FigWig {
     for (const { track, values } of result.tracks) {
       const s = summaries.get(track.group)!,
         slot = state.trackSlots[track.index]
-      const offset = state.header.chromosomes
-        .slice(0, chr.id)
-        .reduce((n, c) => n + Math.ceil(c.tileCount / s.factor), 0)
-      const lo = offset + result.start / s.binSize,
-        hi = offset + Math.ceil(result.end / s.binSize)
+      const { offset, lo, hi } = summaryRange(
+        state.header,
+        chr,
+        result,
+        s.factor,
+      )
       for (
         let j = lowerBound(s.bins, lo);
         j < s.bins.length && s.bins[j] < hi;
@@ -1609,25 +1663,14 @@ export class FigWig {
             root,
             options.signal,
           )
-          let level = 0
-          for (let k = 1; k < catalog.levels.length; k++) {
-            const size = tile * catalog.levels[k].factor
-            if (
-              result.start % size === 0 &&
-              result.binSize % size === 0 &&
-              (result.end % size === 0 || result.end === chr.length)
-            )
-              level = k
+          const level = summaryLevel(catalog.levels, tile, chr, result)
+          const ref = catalog.levels[level]
+          return {
+            group,
+            level,
+            ref,
+            ...summaryRange(state.header, chr, result, ref.factor),
           }
-          const ref = catalog.levels[level],
-            offset = state.header.chromosomes
-              .slice(0, chr.id)
-              .reduce(
-                (sum, chromosome) =>
-                  sum + Math.ceil(chromosome.tileCount / ref.factor),
-                0,
-              )
-          return { group, level, ref, offset }
         }),
       )
       aborted(options.signal)
@@ -1646,10 +1689,8 @@ export class FigWig {
           },
           async () => {
             while (next < plans.length) {
-              const { group, level, ref, offset } = plans[next++],
+              const { group, level, ref, offset, lo, hi } = plans[next++],
                 selected = result.tracks.filter((t) => t.track.group === group),
-                lo = offset + result.start / (tile * ref.factor),
-                hi = offset + Math.ceil(result.end / (tile * ref.factor)),
                 consume = (summary: Summary) => {
                   for (const { track, values } of selected) {
                     const slot = state.trackSlots[track.index]
@@ -1930,50 +1971,41 @@ export class FigWig {
       active && maxWidth >= 1024
         ? await this.viewIndex(state, signal)
         : undefined
-    let embeddedLevel = -1
-    let embedded: { group: number; descriptor: SummaryDescriptor }[] = []
     let width = view?.widths.filter((w) => w <= maxWidth).at(-1) ?? 1
+    let source: FeatureSource =
+      view && width > 1 ? { kind: 'view', view } : { kind: 'raw' }
     if (active && missing === 'zero' && maxWidth >= state.fixed.tile) {
       const groups = [...new Set(tracks.map((t) => t.group))]
       const catalogs = await Promise.all(
         groups.map((group) => this.summaryCatalog(group, state, signal)),
       )
-      for (const [k, ref] of catalogs[0].levels.entries()) {
-        const w = state.fixed.tile * ref.factor
-        if (
-          w > width &&
-          w <= maxWidth &&
-          catalogs.every((c) => c.levels[k]?.size)
-        ) {
-          width = w
-          embeddedLevel = k
+      // Search coarsest first. A view wins at the same width.
+      for (let level = catalogs[0].levels.length - 1; level >= 0; level--) {
+        const w = state.fixed.tile * catalogs[0].levels[level].factor
+        if (w <= width) break
+        if (w > maxWidth || !catalogs.every((c) => c.levels[level]?.size))
+          continue
+        width = w
+        source = {
+          kind: 'embedded',
+          level,
+          groups: catalogs.map((c, i) => ({
+            group: groups[i],
+            descriptor: c.levels[level],
+          })),
         }
+        break
       }
-      if (embeddedLevel >= 0)
-        embedded = catalogs.map((c, i) => ({
-          group: groups[i],
-          descriptor: c.levels[embeddedLevel],
-        }))
     }
     aborted(signal)
-    if (options.requireSummaries && width === 1 && active)
+    if (options.requireSummaries && source.kind === 'raw' && active)
       throw new RangeError(
         'Required summaries are unavailable for this resolution and missing policy',
       )
     const aligned = regions.map((r, i) =>
       alignedRegion(r, width, chromosomes[i].length),
     )
-    return {
-      state,
-      signal,
-      tracks,
-      aligned,
-      width,
-      view,
-      missing,
-      embeddedLevel,
-      embedded,
-    }
+    return { state, signal, tracks, aligned, width, source, missing }
   }
 
   private async featureData(
@@ -1981,14 +2013,14 @@ export class FigWig {
     options: FeatureOptions,
     format: 'objects' | 'arrays' | 'multi',
   ) {
-    const { state, signal, tracks, aligned, width, view, missing } =
+    const { state, signal, tracks, aligned, width, source, missing } =
       await this.featurePlan(regions, options)
     aborted(signal)
     const potential = aligned.reduce(
       (n, r) => n + Math.ceil((r.end - r.start) / width) * tracks.length,
       0,
     )
-    const extrema = view?.widths.includes(width) ?? false
+    const extrema = source.kind === 'view'
     if (format !== 'objects') {
       // Coordinates, track index, double score, optional display extrema.
       this.output(
@@ -2001,8 +2033,10 @@ export class FigWig {
       )
     const read = { ...options, signal }
     let results: FeatureRegion[]
-    if (width === 1) results = await this.getValuesMulti(aligned, read)
-    else if (view?.widths.includes(width)) {
+    if (source.kind === 'raw')
+      results = await this.getValuesMulti(aligned, read)
+    else if (source.kind === 'view') {
+      const { view } = source
       this.output(potential * 16)
       results = aligned.map((r) => ({
         ...r,
@@ -2046,24 +2080,17 @@ export class FigWig {
     regions: readonly Region[],
     options: FeatureOptions = {},
   ): Promise<number> {
-    const {
-      state,
-      signal,
-      tracks,
-      aligned,
-      width,
-      view,
-      embeddedLevel,
-      embedded,
-    } = await this.featurePlan(regions, options)
+    const { state, signal, tracks, aligned, width, source } =
+      await this.featurePlan(regions, options)
     aborted(signal)
     const active = aligned.filter((r) => r.start < r.end)
     if (!tracks.length || !active.length) return 0
     let total = 0
-    if (width === 1) {
+    if (source.kind === 'raw') {
       const { refs } = await this.rawRefs(state, active, tracks, signal)
       for (const ref of refs.values()) total += ref.size
-    } else if (view?.widths.includes(width)) {
+    } else if (source.kind === 'view') {
+      const { view } = source
       const level = view.widths.indexOf(width),
         span = width * pageBins
       const ranges = mergedRanges(
@@ -2082,13 +2109,13 @@ export class FigWig {
       }
     } else {
       const root = await this.restartRoot(state, signal)
-      for (const { group, descriptor } of embedded) {
+      for (const { group, descriptor } of source.groups) {
         if (!root) {
           total += descriptor.size
           continue
         }
         const ref = (await this.restartGroup(group, state, root, signal))
-          .levels[embeddedLevel]
+          .levels[source.level]
         check(
           ref &&
             ref.size === descriptor.size &&
@@ -2099,12 +2126,11 @@ export class FigWig {
         )
         total += await this.restartBytes(
           group,
-          embeddedLevel,
+          source.level,
           ref,
           state,
           root,
           active,
-          width,
           signal,
         )
       }
@@ -2123,17 +2149,12 @@ export class FigWig {
     state: MetadataState,
     root: RestartRoot,
     regions: readonly Region[],
-    width: number,
     signal: AbortSignal,
   ) {
     const ranges = []
     for (const r of regions) {
       const chr = this.region(state.header, r)
-      const offset = state.header.chromosomes
-        .slice(0, chr.id)
-        .reduce((sum, c) => sum + Math.ceil(c.tileCount / ref.factor), 0)
-      const lo = offset + r.start / width,
-        hi = offset + Math.ceil(r.end / width)
+      const { lo, hi } = summaryRange(state.header, chr, r, ref.factor)
       if (this.wholeLevel(ref, hi - lo, state.members[group].length))
         return ref.size
       ranges.push({
