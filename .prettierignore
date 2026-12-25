@@ -16,3 +16,4 @@ test/fixtures/summary-expected.json
 benchmarks/fixtures/
 benchmarks/measurements/
 benchmarks/results/
+test/fixtures/view-expected.json

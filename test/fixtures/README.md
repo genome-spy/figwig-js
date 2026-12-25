@@ -98,3 +98,16 @@ checks on/off summary bytes, and validates indexed fragments through the
 independent upstream `tests/summary_reference.py`. No JavaScript decoder supplies
 expected values. The smaller track-order zoom streams deliberately exercise
 legacy fallback; position order also exercises indexed zooms.
+
+## View index
+
+`view.fw`, `view.fw.fwi` and `view-expected.json` use the separate
+[0.4.0 writer and independent reader](https://github.com/jmschrei/figwig/tree/43438be93ec3dbed243060b64f8a5ba6b2a7af37).
+The generator checks the raw regions against Python and records all three
+summary levels from `tests/view_reference.py`. From this repository, with
+a clean upstream checkout at that revision, run
+
+```sh
+uv sync --project "$UPSTREAM" --frozen --python 3.12 --no-dev
+"$UPSTREAM/.venv/bin/python" scripts/generate-fixtures.py --view-upstream "$UPSTREAM"
+```

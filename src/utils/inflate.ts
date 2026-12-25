@@ -55,11 +55,12 @@ export function inflateRestart(
 /** A single RFC1950 stream: bounded output, Adler32, and no trailing bytes. */
 export function inflateZlib(
   bytes: Uint8Array,
-  expected: number,
+  expected: number | { retain: number },
   limit: number,
 ): Uint8Array {
+  const bound = typeof expected === 'number' ? expected : limit
   check(
-    Number.isSafeInteger(expected) && expected >= 0 && expected <= limit,
+    Number.isSafeInteger(bound) && bound >= 0 && bound <= limit,
     'inflated allocation exceeds maxInflatedBytes',
   )
   check(bytes.length >= 6, 'truncated zlib stream')
@@ -72,10 +73,13 @@ export function inflateZlib(
       !(flg & 32),
     'invalid or dictionary-dependent zlib header',
   )
-  const out = new Uint8Array(expected)
+  // Validate extension bytes too, but retain only the known page prefix.
+  const out = new Uint8Array(
+    typeof expected === 'number' ? expected : Math.min(expected.retain, limit),
+  )
   const inflater = new Inflate({
     raw: true,
-    chunkSize: Math.min(65536, expected + 1),
+    chunkSize: Math.min(65536, bound + 1),
     windowBits: (cmf >>> 4) + 8,
   })
   let count = 0,
@@ -84,10 +88,12 @@ export function inflateZlib(
   inflater.onData = (data) => {
     const part = data as Uint8Array
     check(
-      count + part.length <= expected,
+      count + part.length <= bound,
       'zlib stream expands beyond its declared size',
     )
-    out.set(part, count)
+    if (count + part.length <= out.length) out.set(part, count)
+    else if (count < out.length)
+      out.set(part.subarray(0, out.length - count), count)
     count += part.length
     for (let at = 0; at < part.length; at += 5552) {
       const end = Math.min(part.length, at + 5552)
@@ -135,7 +141,7 @@ export function inflateZlib(
   check(
     inflater.err === 0 &&
       inflater.ended &&
-      count === expected &&
+      (typeof expected !== 'number' || count === expected) &&
       inflater.strm?.next_in === bytes.length - 6,
     'corrupt, truncated, trailing, or wrong-sized zlib stream',
   )
@@ -145,5 +151,5 @@ export function inflateZlib(
     4,
   ).getUint32(0)
   check(((b << 16) | a) >>> 0 === checksum, 'zlib Adler-32 mismatch')
-  return out
+  return typeof expected === 'number' ? out : out.subarray(0, count)
 }
